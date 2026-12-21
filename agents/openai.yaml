@@ -1,0 +1,4 @@
+interface:
+  display_name: "项目规范与质量治理"
+  short_description: "扫描仓库，比对规范冲突，维护分层规则、审计质量并适配多个 Agent"
+  default_prompt: "请用 $project-governance 扫描当前项目，比对现有规范的冲突、重复与局部例外，审计质量约束，列出有证据的增量改进建议。"
