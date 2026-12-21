@@ -4,7 +4,7 @@
 
 支持 Vue、React、Go、Java、C、C++、Python 及混合仓库。随附的命令行工具只需要 Python 3.10 或更高版本，使用标准库，扫描时不会执行项目脚本。
 
-[Skill 入口](SKILL.md) · [各 Agent 安装与调用](references/adapters.md) · [冲突检查](references/conflicts.md) · [离线 HTML 手册](references/usage.html)
+[Skill 入口](SKILL.md) · [各 Agent 安装与调用](references/adapters.md) · [冲突检查](references/conflicts.md) · [离线 HTML 手册](references/usage.html) · [设计依据与评估方法](references/practices.md)
 
 ## 快速开始
 
@@ -29,7 +29,7 @@ $project-governance 扫描当前项目，检查规范、测试和质量门禁。
 | 操作 | 输出 |
 | --- | --- |
 | `scan` | 模块、技术栈、构建清单、测试与 CI 线索，输出 JSON |
-| `audit` | 静态初筛报告，由 Agent 结合实际代码和测试复核 |
+| `audit` | 输出 Markdown 或 JSON，检查项目指令加载顺序、文档导入、规范漂移和测试线索 |
 | `conflicts` | 比对已有规范或候选条款，列出位置、适用范围和处置建议 |
 | `generate` | 预览或生成 AGENTS.md、CONSTRAINTS.md |
 | `update` | 更新已有文档的自动维护区，保留区块外的手写内容 |
@@ -41,6 +41,7 @@ $project-governance 扫描当前项目，检查规范、测试和质量门禁。
 
 ```sh
 python -X utf8 -B ".agents/skills/project-governance/scripts/govern.py" scan .
+python -X utf8 -B ".agents/skills/project-governance/scripts/govern.py" audit . --scope . --json --check
 python -X utf8 -B ".agents/skills/project-governance/scripts/govern.py" conflicts . --check --json
 python -X utf8 -B ".agents/skills/project-governance/scripts/govern.py" generate . --only agents
 python -X utf8 -B ".agents/skills/project-governance/scripts/govern.py" update . --only agents --adopt
@@ -62,3 +63,27 @@ python -X utf8 -B ".agents/skills/project-governance/scripts/govern.py" update .
 写入前会检查已识别的规则冲突。明确冲突会阻止整批脚本写入。配合 `--check` 或 `--write` 使用 `--strict` 时，待复核的差异也会阻断。候选比对还会检查未匹配的候选正文行。
 
 自动检查只覆盖部分自然语言表达和显式标记。复杂的跨模块条件、例外和业务约束仍需结合原文、实现及测试判断。可进一步阅读[技术栈检查表](references/stacks.md)和[质量审计清单](references/audit.md)。
+
+## 诊断项目指令
+
+想知道同一仓库里两个目录的规则为什么不同，可以这样问。
+
+```text
+$project-governance 请从根目录分析我当前工作目录的规则加载顺序。
+列出被同级文件遮盖的规则、可能超出上下文预算的文件和循环导入。
+把推断和客户端已验证的结果分开，只读报告。
+```
+
+`audit . --scope src --json` 中的 src 应换为项目内存在的相对目录。此参数只改变 Codex 项目指令估算范围。审计仍覆盖仓库根下的全部可见模块。默认预算为 32768 字节，可用 `--budget` 指定实际配置。脚本不会读取用户级设置，也不会自动把各厂商的路径规则当作全局指令。
+
+`audit --check` 在文档检查失败时返回 1，处理错误返回 2，规范阻断返回 3。严格模式还将复核项计入检查。详见[报告字段与检查范围](references/audit.md)。
+
+## 维护与回归测试
+
+在此仓库根目录执行以下命令，无需联网或安装第三方依赖。
+
+```sh
+python -X utf8 -B -m unittest discover -s tests -v
+```
+
+测试会创建临时项目，验证多语言识别、写入范围、目录加载、文档完整性和冲突处理。另有[七组 Agent 行为评估场景](references/practices.md)，用于验证真实会话。

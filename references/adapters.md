@@ -130,6 +130,15 @@ $project-governance 扫描当前项目，找出已有规范和质量检查方式
 
 参见 [自然语言与参数对照](workflow.md) 和 [冲突检查](conflicts.md)。专用规则目录和宿主全局指令需按实际客户端额外检查。
 
+## 诊断加载范围
+
+从项目根目录运行 `audit . --scope <相对工作目录> --json`。区分“文件存在”“按默认规则可能加载”“当前宿主已确认加载”。只有最后一项能说明真实会话的行为。
+
+- Codex 逐级检查默认文件名，每层优先非空 AGENTS.override.md。查看 context.selected、shadowed、bytes 和 budget。核对全局规则、自定义文件名与 project_doc_max_bytes。
+- Claude Code 与 Gemini CLI 的入口可引用其他文档。脚本从 CLAUDE.md、GEMINI.md 出发跟踪独占一行的本地 `@路径.md`，跳过常见代码围栏、行内代码和独立注释。普通 Markdown 互链不算循环导入。新建适配入口若形成可检测的循环，整批写入前阻断。通过客户端的上下文视图核对实际内容。
+- imports 只追踪仓库内可安全读取的 Markdown，最多深入 16 层、额外读取 200 份文件。外部路径、隐藏目录和依赖目录不跟读。内联导入、复杂 Markdown、宿主设置及其他文件类型需补查。这里的上限是工具自身限制。
+- native_rules 单独列出根 .claude/CLAUDE.md、.claude/rules 下的 md、.github/instructions 下的 instructions.md、.cursor/rules 下的 mdc 和 .windsurf/rules 下的 md。脚本只索引文件名。核对 paths、applyTo、glob、客户端适用范围与例外后再判断，不将这些文件强行当作全局约束。不要把个人设置上传到报告中。
+
 ## 核验
 
 1. 保留现有原生规则与嵌套目录约定。没有根规范时先按用户范围生成或指定已有规范，避免创建空指针。脚本不覆写已有入口。若入口已存在但指向错误，按用户要求手动修复，检查反向引用和循环导入。

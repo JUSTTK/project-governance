@@ -8,7 +8,7 @@ import re
 import stat
 import sys
 import tempfile
-from urllib.parse import unquote
+from context_audit import BUDGET, audit_data, directory, inspect_links
 
 from inventory import INFO, linked, read, scan
 from rules import inspect, report
@@ -92,7 +92,10 @@ def render(inv, target):
         lines.append("- CI 入口　" + (listing(inv["ci"]) or "未识别，核对外部流水线"))
         lines.append("- 工具配置　" + (listing(inv["configs"]) or "核对清单内配置与上级工具链"))
     lines.append("")
-    for key, mod in inv["modules"].items():
+    for index, (key, mod) in enumerate(inv["modules"].items()):
+        if agent and index >= 12:
+            lines.append(f"共 {len(inv['modules'])} 个模块，已列前 12 个。按目标目录查阅构建清单和局部规范。")
+            break
         tags = " / ".join(mod["stacks"])
         line = "- " + code(key) + " · " + tags + " — "
         if agent:
@@ -224,50 +227,41 @@ def plan(args, root, inv):
     return changes
 
 
-def audit(root, inv):
-    print("# 项目治理初筛\n\n仅静态检查，未执行项目脚本。未匹配表示待核实。\n")
-    print("- 流水线　" + (listing(inv["ci"]) or "未识别"))
-    print("- 质量工具　" + (listing(inv["configs"]) or "未识别独立配置"))
-    print("- 规则与文档　" + (listing(inv["docs"]) or "未识别"))
-    issues = list(inv["notes"])
-    if ROOT not in inv["docs"]:
-        issues.append("未发现根 AGENTS.md，核实其他入口。")
-    if not inv["modules"]:
-        issues.append("没有识别到支持的模块，检查扫描范围。")
-    for key, mod in inv["modules"].items():
+def audit(data):
+    print("# 项目治理初筛\n\n仅静态检查，未运行项目脚本。未匹配表示待核实。\n")
+    print("- 流水线　" + (listing(data["ci"]) or "未识别"))
+    print("- 质量工具　" + (listing(data["configs"]) or "未识别独立配置"))
+    print("- 规则与文档　" + (listing(data["policy"]["documents"]) or "未识别"))
+    print("- 宿主专用规则（只索引路径，需按客户端核对）　" + (listing(data["native_rules"]) or "未识别"))
+    chain = data["context"]
+    print("\n## Codex 项目指令 ·", code(chain["scope"]))
+    print(f"\n按默认文件名估算 {chain['bytes']} / {chain['budget']} 字节。未读取全局设置，未验证实际加载。")
+    for entry in chain["selected"]:
+        suffix = " · 可能截断或跳过" if entry["over_budget"] else ""
+        print("-", code(entry["path"]), entry["bytes"], "字节" + suffix)
+    if chain["shadowed"]:
+        print("- 同目录 override 优先，基础文件未选用　" + listing(chain["shadowed"]))
+    if data["imports"]:
+        print("\n## 文档导入\n")
+        for edge in data["imports"]:
+            print("-", code(f"{edge['source']}:{edge['line']}"), "→", code(edge["target"]))
+    for key, mod in data["modules"].items():
         print("\n##", code(key), " / ".join(mod["stacks"]))
         print("- 依据　" + listing(mod["evidence"] or mod["sources"].values()))
         print("- 测试线索　", mod["test_count"], listing(mod["tests"]))
-        print("- 候选脚本　" + (listing(commands(mod), 16) or "查阅构建配置及 CI"))
-        for point in review_points(mod):
+        print("- 候选脚本　" + (listing(mod["commands"], 16) or "查阅构建配置及 CI"))
+        for point in mod["review_points"]:
             print("- 待核实　" + point)
-        if not mod["test_count"]:
-            issues.append(f"{key} 未匹配测试路径，核实抽样与跨模块测试。")
-    for rel in inv["docs"]:
-        if Path(rel).name not in {ROOT, QA, "CLAUDE.md", "GEMINI.md"}:
-            continue
-        try:
-            text = read(root / rel)
-            region = extract(text)
-            if not text.strip():
-                issues.append(f"{rel} 为空")
-            if region and rel in (ROOT, QA) and region[2].replace("\r\n", "\n") != render(inv, rel):
-                issues.append(f"{rel} 受管事实有变化，运行 update 预览。")
-            for n, line in enumerate(text.splitlines(), 1):
-                for link in re.findall(r"\]\(([^)]+?\.md)(?:#[^)]*)?\)|^@(\S+\.md)$", line, re.I):
-                    value = unquote(link[0] or link[1])
-                    if ":" in value or value.startswith(("/", "\\")):
-                        continue
-                    ref = (root / rel).parent / value
-                    if not ref.resolve().is_relative_to(root) or not ref.is_file():
-                        issues.append(f"{rel}:{n} 本地文档引用待核实")
-        except (OSError, ValueError, RuntimeError) as err:
-            issues.append(f"{rel} {err}")
     print("\n## 需确认\n")
-    for issue in issues:
-        print("-", code(issue))
-    if not issues:
-        print("静态初筛未发现异常。仍需检查业务约束和实际执行结果。")
+    for item in data["issues"]:
+        loc = item["source"] + (f":{item['line']}" if item["line"] else "")
+        label = "错误" if item["level"] == "error" else "复核"
+        print("-", label, code(item["id"]), code(loc), code(item["message"]))
+        if item.get("cycle"):
+            print("  -", " → ".join(map(code, item["cycle"])))
+    if not data["issues"]:
+        print("未发现文档或扫描问题。仍需检查业务约束和实际执行结果。")
+    report(data["policy"])
 
 
 def main():
@@ -282,7 +276,9 @@ def main():
     parser.add_argument("--targets", help="逗号分隔，可选 " + ",".join(ADAPTERS))
     parser.add_argument("--candidate", type=Path, help="只读比较拟新增的 Markdown 片段")
     parser.add_argument("--target", help="候选拟加入的仓库相对规范路径，默认 AGENTS.md")
-    parser.add_argument("--json", action="store_true", help="conflicts 输出完整 JSON")
+    parser.add_argument("--json", action="store_true", help="audit 或 conflicts 输出完整 JSON")
+    parser.add_argument("--scope", help="audit 估算 Codex 项目指令的相对工作目录，不缩小全仓检查范围")
+    parser.add_argument("--budget", type=int, help="audit 使用的 Codex 项目指令字节预算，默认 32768")
     parser.add_argument("--strict", action="store_true", help="将待复核差异和未匹配候选行也列为阻断")
     args = parser.parse_args()
     root = args.root.resolve(strict=True)
@@ -292,10 +288,18 @@ def main():
         parser.error("仅 adapt 需要 --targets")
     if args.mode not in ("generate", "update") and (args.adopt or args.only != "both"):
         parser.error("--adopt 和 --only 用于 generate 或 update")
-    if args.mode in ("scan", "audit") and (args.write or args.check):
-        parser.error("扫描与初筛只输出结果")
-    if args.mode != "conflicts" and (args.json or args.candidate or args.target):
-        parser.error("--candidate、--target、--json 仅用于 conflicts")
+    if args.mode == "scan" and (args.write or args.check):
+        parser.error("扫描只输出结果")
+    if args.mode == "audit" and args.write:
+        parser.error("audit 只读")
+    if args.mode != "audit" and (args.scope is not None or args.budget is not None):
+        parser.error("--scope 和 --budget 仅用于 audit")
+    if args.budget is not None and args.budget <= 0:
+        parser.error("--budget 必须是正整数")
+    if args.mode not in ("audit", "conflicts") and args.json:
+        parser.error("--json 仅用于 audit 或 conflicts")
+    if args.mode != "conflicts" and (args.candidate or args.target):
+        parser.error("--candidate、--target 仅用于 conflicts")
     if args.mode == "conflicts" and args.write:
         parser.error("conflicts 仅读取和比较规范")
     if args.strict and not (args.check or args.write):
@@ -320,11 +324,29 @@ def main():
         if args.mode in ("generate", "update", "adapt"):
             changes = plan(args, root, inv)
         result = inspect(root, inv, changes, candidate)
-        if args.mode == "audit":
-            audit(root, inv)
-        report(result, args.json)
         blocked = result["counts"]["conflict"] or (args.strict and (
             result["counts"]["review"] or result["unmatched_candidate_lines"]))
+        if args.mode == "audit":
+            scope = directory(root, args.scope or ".")
+            data = audit_data(root, inv, scope, args.budget or BUDGET, extract, render, review_points, commands)
+            data["policy"] = result
+            failed = any(item["level"] == "error" or args.strict for item in data["issues"])
+            status = 3 if blocked else int(failed)
+            data["check_exit_code"] = status
+            if args.json:
+                print(json.dumps(data, ensure_ascii=False, indent=2))
+            else:
+                audit(data)
+            return status if args.check else 0
+        report(result, args.json)
+        if args.mode == "adapt" and changes:
+            overlay = {name: new.decode("utf-8-sig") for name, _, new in changes}
+            docs = {name: read(root / name) for name in inv["docs"]}
+            findings, _ = inspect_links(root, {**docs, **overlay})
+            for item in findings:
+                if set(item.get("cycle", [])) & overlay.keys():
+                    print("入口会引入循环导入：", " → ".join(map(code, item["cycle"])))
+                    blocked = True
         if blocked and (args.check or args.write):
             if not args.json:
                 print("规范检查未通过，本次未写入任何文件。", file=sys.stderr)

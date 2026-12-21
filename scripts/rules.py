@@ -140,6 +140,9 @@ def compare(a, b):
         return
     if not same:
         return "review", "父子目录可能存在局部例外"
+    names = {Path(r.source.removeprefix("候选→")).name for r in (a, b)}
+    if names == {"AGENTS.override.md", "AGENTS.md"}:
+        return "review", "Codex 同目录优先使用非空 override，核对其他宿主是否仍读基础文件"
     if a.weak or b.weak:
         return "review", "含建议、条件或推断证据"
     if a.key == "file-lines":

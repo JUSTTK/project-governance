@@ -104,6 +104,25 @@ def module_record():
     return {"evidence": [], "stacks": [], "scripts": [], "manager": None, "tests": [], "sources": {}}
 
 
+def native_rules(root, files, notes):
+    """只索引厂商规则文件名，不遍历个人设置、凭据或 Skill 安装目录。"""
+    result = sorted(p for p in files if p.startswith(".github/instructions/")
+                    and p.endswith(".instructions.md"))
+    for folder, suffix in ((".claude", ".md"), (".cursor", ".mdc"), (".windsurf", ".md")):
+        base = root / folder
+        if not base.is_dir() or linked(base):
+            continue
+        if folder == ".claude" and (base / "CLAUDE.md").is_file() and not linked(base / "CLAUDE.md"):
+            result.append(".claude/CLAUDE.md")
+        rules = base / "rules"
+        if not rules.is_dir() or linked(rules):
+            continue
+        for name in sorted(paths(rules, notes)):
+            if name.endswith(suffix):
+                result.append(f"{folder}/rules/{name}")
+    return sorted(result)
+
+
 def scan(root):
     notes = []
     files = paths(root, notes)
@@ -171,7 +190,9 @@ def scan(root):
             if not mod["manager"]:
                 notes.append(f"{key} 包管理器不确定，核实后再执行脚本")
         mod["stacks"] = sorted(tags)
-    docs = sorted(f for f in files if PurePosixPath(f).name in INFO)
+    native = native_rules(root, files, notes)
+    native_set = set(native)
+    docs = sorted(f for f in files if PurePosixPath(f).name in INFO and f not in native_set)
     ci = sorted(f for f in files if f in {".gitlab-ci.yml", "Jenkinsfile", "azure-pipelines.yml",
                                          ".circleci/config.yml", "bitbucket-pipelines.yml"}
                 or f.startswith(".github/workflows/") and f.endswith((".yml", ".yaml")))
@@ -181,4 +202,4 @@ def scan(root):
         r"ruff\.toml|mypy\.ini|pytest\.ini|tox\.ini|CMakePresets\.json|Makefile|mvnw|gradlew)",
         PurePosixPath(f).name))
     return {"modules": dict(sorted(modules.items())), "docs": docs, "ci": ci,
-            "configs": configs, "notes": notes, "files_considered": len(files)}
+            "configs": configs, "native_rules": native, "notes": notes, "files_considered": len(files)}

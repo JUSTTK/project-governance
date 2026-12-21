@@ -27,6 +27,10 @@ python -X utf8 -B "$HOME/.codex/skills/project-governance/scripts/govern.py" con
 | AGENTS.md:15 单文件最多 800 逻辑行 | 草案要求最多 300 行 | 复核 | 核对统计口径、基线、适用范围与门禁阶段 |
 | AGENTS.md:20 测试就近放置 | 候选要求同级 __tests__ | 可能重复 | 核实适用测试类型，优先引用原文 |
 
+## 规则加载差异
+
+同一目录的 AGENTS.md 和 AGENTS.override.md 对同一项取值不同，脚本会提示复核。Codex 默认优先读取非空 override，其他宿主仍可能加载基础文件。使用 audit --scope 核对目录链。候选计划牵涉其他文档或构建配置时，仍逐项比较，不能把 override 理解为对所有工具的全面豁免。详见[宿主说明](adapters.md)。
+
 ## 脚本覆盖与扩展
 
 扫描目录下的 AGENTS.md、AGENTS.override.md、CLAUDE.md、GEMINI.md、CONSTRAINTS.md、ARCHITECTURE.md、CONTRIBUTING.md 和 copilot-instructions.md。以文件所在目录为作用域，根 .github/copilot-instructions.md 归入根。单独传子目录不会读取祖先，检查局部候选时优先从根使用 --target。按 inventory.py 的扫描范围排除依赖、嵌套仓库及部分工具目录。全局设置、其他厂商专用规则、链接文档、CI 逻辑和代码实现由 Agent 补查。
@@ -53,7 +57,7 @@ python -X utf8 -B "$HOME/.codex/skills/project-governance/scripts/govern.py" con
 
 ## 门禁和输出
 
-- conflicts、audit 以及普通预览只报告。generate、update、adapt 在写入前把计划结果与整个扫描范围的文档一起检查。--only 只缩小写入范围。已有冲突也会阻断。如果受管区摘要异常等预检先失败，单独执行 conflicts 查看规则。
+- conflicts、audit 以及普通预览默认只报告。audit --check 的附加规则见[审计表](audit.md)。generate、update、adapt 在写入前把计划结果与整个扫描范围的文档一起检查。--only 只缩小写入范围。已有冲突也会阻断。如果受管区摘要异常等预检先失败，单独执行 conflicts 查看规则。
 - conflicts --check 及三个可写命令的 --check 或 --write 遇明确冲突返回 3，检查发生在首个文件写入之前。加 --strict 还拦截复核差异和候选中整行未识别的正文。重复条款仅提示，不自动删除。--strict 无法证明每句话都匹配，也不检查所有既有文本是否被解析。
 - 退出码 0 表示所选命令正常完成，1 表示 --check 发现待写入差异，2 表示用法、文件或处理错误，3 表示规范阻断，优先于 1。文件写入仍按单文件原子替换，后续 I/O 错误可能导致部分写入。直接编辑器修改不受脚本拦截。
 - JSON 包含 documents、rules、counts、findings、unmatched_candidate_lines 和 notes。findings 下的 left、right 提供 source、line、scope、key、value、weak、draft 和 evidence。候选行号计自草案首行，line 为 0 表示清单或锁文件级证据。已印证现有规则的配置或导入证据保留在 rules，避免在 findings 中反复列出。reason 和 action 记录原因与建议。自动化读取退出码和 counts，结合 notes 评估盲区。
