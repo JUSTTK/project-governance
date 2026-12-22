@@ -274,6 +274,7 @@ def extract(text):
 
 def safe(root, rel):
     """仅允许固定目标，拒绝重定向到项目外的路径与大小写混写。"""
+    root = Path(root).resolve(strict=True)
     path = root
     for part in Path(rel).parts:
         if path.is_dir() and any(p.name.casefold() == part.casefold() and p.name != part for p in path.iterdir()):
@@ -303,7 +304,8 @@ def replace_file(root, rel, before, after):
                 if exc.errno not in LINK_FALLBACK_ERRNOS:
                     raise
                 safe(root, rel)
-                fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o666)
+                flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
+                fd = os.open(path, flags, 0o666)
                 with os.fdopen(fd, "wb") as handle:
                     handle.write(after)
         else:

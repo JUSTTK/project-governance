@@ -231,17 +231,20 @@ class Cases(unittest.TestCase):
         }))
         self.cli("generate", "--write")
         self.cli("audit", "--check")
-        # CI 变更触发 CONSTRAINTS.md 漂移
+        # CI 变更触发 CONSTRAINTS.md 漂移，且 CRLF 与 LF 换行应保持相同摘要
+        self.file(".github/workflows/ci.yml", "name: ci\r\njobs:\r\n  test:\r\n    runs-on: ubuntu-latest\r\n")
+        self.cli("audit", "--check")
         self.file(".github/workflows/ci.yml", "name: ci\njobs:\n  test:\n    continue-on-error: true\n")
         self.assertIn("doc.drift", {i["id"] for i in self.audit("--check", rc=1)["issues"]})
         self.cli("update", "--write")
         self.cli("audit", "--check")
-        # pyproject 工具节变更触发漂移
-        if sys.version_info >= (3, 11):
-            self.file("pyproject.toml", "[project]\nname='demo'\n[tool.ruff]\nline-length = 120\n")
-            self.cli("update", "--check", rc=1)
-            self.cli("update", "--write")
-            self.cli("audit", "--check")
+        # pyproject 工具节变更触发漂移（跨 Python 3.10+ 一致，且兼容 CRLF）
+        self.file("pyproject.toml", "[project]\r\nname='demo'\r\n[tool.ruff]\r\nline-length = 100\r\n")
+        self.cli("audit", "--check")
+        self.file("pyproject.toml", "[project]\nname='demo'\n[tool.ruff]\nline-length = 120\n")
+        self.cli("update", "--check", rc=1)
+        self.cli("update", "--write")
+        self.cli("audit", "--check")
         # CMakePresets 变更触发漂移
         self.file("native/CMakePresets.json", json.dumps({
             "version": 3,
@@ -358,12 +361,13 @@ class Cases(unittest.TestCase):
         self.assertEqual(f.read_bytes(), b"existing")
 
     def test_exclusive_create_fallback(self):
+        unnormalized = self.root / "."
         with mock.patch("govern.os.link", side_effect=OSError(errno.EPERM, "not supported")):
-            govern.replace_file(self.root, "AGENTS.md", None, b"# Created\n")
-        self.assertEqual((self.root / "AGENTS.md").read_bytes(), b"# Created\n")
+            govern.replace_file(unnormalized, "AGENTS.md", None, b"# Created\nline2\n")
+        self.assertEqual((self.root / "AGENTS.md").read_bytes(), b"# Created\nline2\n")
         with mock.patch("govern.os.link", side_effect=OSError(errno.EPERM, "not supported")):
             with self.assertRaises(FileExistsError):
-                govern.replace_file(self.root, "AGENTS.md", None, b"# Overwrite\n")
+                govern.replace_file(unnormalized, "AGENTS.md", None, b"# Overwrite\n")
 
     def compare(self, *opts, rc=0):
         return json.loads(self.cli("conflicts", "--json", *opts, rc=rc))

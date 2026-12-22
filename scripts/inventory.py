@@ -6,11 +6,6 @@ from pathlib import Path, PurePosixPath
 import re
 import stat
 
-try:
-    import tomllib
-except ImportError:  # Python 3.10 降级为不解析 TOML 工具节
-    tomllib = None
-
 IGNORE = set("""
 .git .hg .svn .idea .vscode .venv venv env __pycache__ .pytest_cache .mypy_cache
 .ruff_cache .tox .nox .cache .next .nuxt .output .gradle .mvn .yarn .pnpm-store
@@ -169,23 +164,45 @@ def py_manager(where, files):
 
 
 def inspect_pyproject(root, rel, notes):
-    """仅提取已知质量/测试工具节名及其摘要，不回显具体配置内容。"""
-    if tomllib is None:
-        return [], None
+    """按跨版本一致的纯标准库规则提取已知 Python 质量/测试工具节名及摘要（兼容 Python 3.10+）。"""
     try:
-        data = tomllib.loads(read(root / rel))
+        raw = read(root / rel).replace("\r\n", "\n").replace("\r", "\n")
     except (OSError, ValueError):
-        notes.append(f"无法解析 {rel}，未提取 Python 工具节")
+        notes.append(f"无法读取 {rel}，未提取 Python 工具节")
         return [], None
-    tool_cfg = data.get("tool")
-    if not isinstance(tool_cfg, dict):
-        return [], None
-    found = sorted(k for k in tool_cfg if k in PY_TOOL_SECTIONS)
+    sections = {}
+    active = None
+    multiline = None
+    for line in raw.splitlines():
+        if multiline:
+            if multiline in line:
+                multiline = None
+            if active:
+                sections[active].append(line)
+            continue
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        header = re.match(r"^\[\[?\s*([^\]#\n]+?)\s*\]\]?\s*(?:#.*)?$", stripped)
+        if header:
+            parts = [p.strip().strip("\"'") for p in header[1].strip().split(".")]
+            if len(parts) >= 2 and parts[0] == "tool" and parts[1] in PY_TOOL_SECTIONS:
+                active = parts[1]
+                sections.setdefault(active, []).append(f"[{'.'.join(parts)}]")
+            else:
+                active = None
+            continue
+        if active:
+            sections[active].append(stripped)
+        for quote in ('"""', "'''"):
+            if line.count(quote) % 2 == 1:
+                multiline = quote
+                break
+    found = sorted(sections)
     if not found:
         return [], None
-    subset = {k: tool_cfg[k] for k in found}
-    digest = hashlib.sha256(json.dumps(subset, sort_keys=True, default=str).encode()).hexdigest()
-    return found, digest
+    payload = json.dumps({k: sections[k] for k in found}, sort_keys=True, ensure_ascii=False).encode()
+    return found, hashlib.sha256(payload).hexdigest()
 
 
 def inspect_cmake_presets(root, rel, notes):
@@ -217,7 +234,8 @@ def digest_files(root, rels, notes, label):
     parts = {}
     for rel in sorted(rels):
         try:
-            parts[rel] = hashlib.sha256(read(root / rel).encode()).hexdigest()
+            normalized = read(root / rel).replace("\r\n", "\n").replace("\r", "\n")
+            parts[rel] = hashlib.sha256(normalized.encode()).hexdigest()
         except (OSError, ValueError):
             notes.append(f"无法安全读取 {rel}，{label} 摘要未覆盖此文件")
     if not parts:

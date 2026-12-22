@@ -8,7 +8,7 @@
 | `SKILL.md` 与 `references/` 改动 | `SKILL.md` ≤ 50 行；所有本地相对链接有效；与脚本参数及退出码语义一致 | `python -X utf8 -B scripts/govern.py audit . --scope . --check`、`conflicts . --check`、`update . --check` | 本地 / CI | 无失效链接、无循环导入、无未同步受管区漂移 | [SKILL.md](SKILL.md)、[references/practices.md](references/practices.md) |
 
 
-<!-- project-governance:start sha256=ff2365c276511b5ab3b535d99f572324282a4e3fcb987743bf6cfd170c469397 -->
+<!-- project-governance:start sha256=2aff455de21b3f8a2a2c88aff84f17fec0dee74ecdc406fd8a49d5368354f4b0 -->
 ## 质量检查依据
 
 以下为静态线索。核对实际脚本、参数和运行环境后再执行，优先用单文件或局部用例做快速验证，完成时区分通过、失败和未验证。
@@ -18,6 +18,6 @@
 - 工具配置　核对清单内配置与上级工具链
 
 - `.` · Python — 从构建配置和 CI 核对命令。Python 工具节 `ruff`。测试样例 `tests/test_govern.py`
-  <!-- config-sha256=838c6e4f240ee0bb47d209f5147570da84cd96ef616ce21397112362277379f9 -->
+  <!-- config-sha256=1b5b2bd67a3f72b7371f270f76c23dc31b49c80fdb646891cdbbdbb9574fcdf4 -->
   - 待核实　核实解释器、虚拟环境、包导入副作用、类型检查与测试发现范围。从 CI 确认 pytest/unittest、单测 `-k` 入口及 ruff/mypy/pyright 范围。
 <!-- project-governance:end -->
