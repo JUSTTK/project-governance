@@ -1,0 +1,35 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        python-version: ["3.10", "3.12"]
+    steps:
+      # 建议在联网发布环境将第三方 Action 固定到完整 Commit SHA
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+      - name: Run regression tests
+        run: python -X utf8 -B -m unittest discover -s tests -v
+      - name: Self-audit governance documents
+        run: |
+          python -X utf8 -B scripts/govern.py audit . --scope . --check
+          python -X utf8 -B scripts/govern.py conflicts . --check
+          python -X utf8 -B scripts/govern.py update . --check

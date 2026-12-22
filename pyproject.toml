@@ -1,0 +1,15 @@
+[project]
+name = "project-governance"
+version = "0.2.0"
+description = "Repository standards extraction, quality governance audit, conflict checks, and multi-agent rule adaptation."
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = []
+
+[tool.ruff]
+target-version = "py310"
+line-length = 120
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "UP", "B"]
+ignore = ["E501"]

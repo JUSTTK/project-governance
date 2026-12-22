@@ -1,5 +1,6 @@
 """项目治理文档预览、维护与静态初筛。默认只读。"""
 import argparse
+import errno
 import hashlib
 import json
 import os
@@ -8,23 +9,36 @@ import re
 import stat
 import sys
 import tempfile
-from context_audit import BUDGET, audit_data, directory, inspect_links
 
+from context_audit import BUDGET, audit_data, directory, inspect_links
 from inventory import INFO, linked, read, scan
 from rules import inspect, report
 
 ROOT = "AGENTS.md"
 QA = "CONSTRAINTS.md"
 ADAPTERS = {
-    "codex": None, "cursor": None, "opencode": None, "windsurf": None,
+    "codex": None,
+    "cursor": None,
+    "opencode": None,
+    "windsurf": None,
     "claude": ("CLAUDE.md", "@AGENTS.md"),
     "gemini": ("GEMINI.md", "@./AGENTS.md"),
-    "copilot": (".github/copilot-instructions.md",
-                "先读取仓库根目录的 [AGENTS.md](../AGENTS.md)，并按目标路径检查目录级规范。"),
+    "copilot": (".github/copilot-instructions.md", None),
+}
+COPILOT_TEXT = {
+    "zh": "先读取仓库根目录的 [AGENTS.md](../AGENTS.md)，并按目标路径检查目录级规范。",
+    "en": "Read the repository root [AGENTS.md](../AGENTS.md) first, and check directory-level rules along the target path.",
 }
 MARK = "<!-- project-governance:"
 END = MARK + "end -->"
 BEGIN = re.compile(re.escape(MARK) + r"start sha256=([0-9a-f]{64}) -->")
+LINK_FALLBACK_ERRNOS = {
+    errno.EPERM,
+    errno.EXDEV,
+    errno.EACCES,
+    getattr(errno, "ENOTSUP", -1),
+    getattr(errno, "EOPNOTSUPP", -1),
+}
 
 
 def code(value):
@@ -33,10 +47,13 @@ def code(value):
     return "`" + clean + "`"
 
 
-def listing(items, limit=8):
+def listing(items, limit=8, lang="zh"):
     values = list(items)
-    text = "、".join(map(code, values[:limit]))
-    return text + (f" 等 {len(values)} 项" if len(values) > limit else "")
+    sep = "、" if lang == "zh" else ", "
+    text = sep.join(map(code, values[:limit]))
+    if len(values) > limit:
+        text += f" 等 {len(values)} 项" if lang == "zh" else f" (+{len(values) - limit} more)"
+    return text
 
 
 def commands(mod):
@@ -44,53 +61,169 @@ def commands(mod):
     return [f"{pm} run {name}" if pm else name for name in mod["scripts"]]
 
 
-def review_points(mod):
+def detect_lang(root, inv):
+    """根据仓库已有根文档语言自动判断中英文；无文档时默认中文。"""
+    candidates = [p for p in (ROOT, QA, "README.md", "CONTRIBUTING.md") if (root / p).is_file()]
+    saw_english = False
+    for rel in candidates:
+        try:
+            sample = read(root / rel)[:4000]
+        except (OSError, ValueError):
+            continue
+        if re.search(r"[\u4e00-\u9fff]", sample):
+            return "zh"
+        if len(re.findall(r"[A-Za-z]", sample)) >= 20:
+            saw_english = True
+    return "en" if saw_english else "zh"
+
+
+def review_points(mod, lang="zh"):
     """按已识别的模块列出待核实的具体问题；不把通用建议冒充现有契约。"""
-    questions = {
+    questions_zh = {
         "Vue": "核实单文件组件类型检查、侦听器销毁和异步状态回滚",
         "React": "核实 Hooks 依赖、Effect 清理、旧请求覆盖与渲染边界",
-        "Go": "核实模块目录、构建标签、context 取消和 goroutine 退出",
+        "Go": "核实模块目录、构建标签、context 取消、goroutine 退出与竞态/模糊测试",
         "Java": "核实 JDK、事务回滚、资源关闭与集成测试是否实际运行",
-        "C": "核实 C 标准、长度与容量、整数转换、指针所有权和失败路径资源释放",
-        "C++": "核实编译目标、对象所有权、线程退出和测试注册",
-        "Python": "核实解释器、虚拟环境、包导入副作用与测试发现范围",
+        "Kotlin": "核实 Kotlin 协程取消、空安全边界、Gradle 任务与静态分析配置",
+        "Rust": "核实 MSRV、unsafe 边界、错误传播与 cargo clippy/test 门禁",
+        "C": "核实 C 标准、长度与容量、整数转换、指针所有权、Sanitizer 和失败路径资源释放",
+        "C++": "核实编译目标、对象所有权、线程退出、Sanitizer 和测试注册",
+        "Python": "核实解释器、虚拟环境、包导入副作用、类型检查与测试发现范围",
     }
+    questions_en = {
+        "Vue": "Verify SFC type-checking, watcher cleanup, and async state rollback",
+        "React": "Verify Hook dependencies, Effect cleanup, stale request handling, and rendering boundaries",
+        "Go": "Verify module roots, build tags, context cancellation, goroutine shutdown, and race/fuzz tests",
+        "Java": "Verify JDK toolchain, transaction rollback, resource closing, and integration test execution",
+        "Kotlin": "Verify coroutine cancellation, null-safety boundaries, Gradle tasks, and static analysis",
+        "Rust": "Verify MSRV, unsafe boundaries, error propagation, and cargo clippy/test gates",
+        "C": "Verify C standard, buffer bounds, integer conversions, pointer ownership, sanitizers, and cleanup paths",
+        "C++": "Verify build targets, ownership/RAII, thread shutdown, sanitizers, and test registration",
+        "Python": "Verify interpreter, virtualenv, import side effects, type checking, and test discovery",
+    }
+    questions = questions_en if lang == "en" else questions_zh
     points = [questions[stack] for stack in mod["stacks"] if stack in questions]
     manifests = {path.name for path in map(Path, mod["evidence"])}
-    if "go.mod" in manifests:
-        points.append("对照 CI 确认 `go test ./...` 和 `go vet ./...` 的适用范围")
-    if "pom.xml" in manifests:
-        points.append("检查 Maven 的 test、verify、profile 与跳过参数")
-    if manifests & {"build.gradle", "build.gradle.kts"}:
-        points.append("检查 Gradle 的子项目、test 与 check 任务")
-    if "C" in mod["stacks"] and "C++" in mod["stacks"]:
-        points.append("按目标确认 C / C++ 语言模式、链接约定与跨边界释放责任")
-    if "Makefile" in manifests:
-        points.append("从 Makefile 与 CI 确认编译器、目标平台和实际测试目标")
-    if "CMakeLists.txt" in manifests:
-        points.append("核对 CMake preset、构建目录与 CTest 用例数量")
-    if "Python" in mod["stacks"]:
-        points.append("从 CI 确认 pytest、unittest 或其他运行器及静态检查工具")
+    if lang == "en":
+        if "go.mod" in manifests:
+            points.append("Check CI scope for `go test ./...`, targeted `-run`, and `go vet ./...`")
+        if "Cargo.toml" in manifests:
+            points.append("Check CI scope for `cargo test`, `cargo clippy --all-targets`, and `cargo fmt --check`")
+        if "pom.xml" in manifests:
+            points.append("Check Maven test, verify, profiles, and skip flags")
+        if manifests & {"build.gradle", "build.gradle.kts"}:
+            points.append("Check Gradle subprojects, test, check, and static analysis tasks")
+        if "C" in mod["stacks"] and "C++" in mod["stacks"]:
+            points.append("Confirm per-target C/C++ language mode, linkage, and cross-boundary ownership")
+        if "Makefile" in manifests:
+            points.append("Confirm compiler, target platform, and test targets from Makefile and CI")
+        if "CMakeLists.txt" in manifests:
+            points.append("Verify CMake presets, build directories, and non-zero CTest case count")
+        if "Python" in mod["stacks"]:
+            points.append("Confirm pytest/unittest runner, targeted `-k` loop, and ruff/mypy/pyright from CI")
+    else:
+        if "go.mod" in manifests:
+            points.append("对照 CI 确认 `go test ./...`、单测 `-run` 与 `go vet ./...` 的适用范围")
+        if "Cargo.toml" in manifests:
+            points.append("对照 CI 确认 `cargo test`、`cargo clippy --all-targets` 与 `cargo fmt --check` 的范围")
+        if "pom.xml" in manifests:
+            points.append("检查 Maven 的 test、verify、profile 与跳过参数")
+        if manifests & {"build.gradle", "build.gradle.kts"}:
+            points.append("检查 Gradle 的子项目、test、check 与静态分析任务")
+        if "C" in mod["stacks"] and "C++" in mod["stacks"]:
+            points.append("按目标确认 C / C++ 语言模式、链接约定与跨边界释放责任")
+        if "Makefile" in manifests:
+            points.append("从 Makefile 与 CI 确认编译器、目标平台和实际测试目标")
+        if "CMakeLists.txt" in manifests:
+            points.append("核对 CMake preset、构建目录与 CTest 用例数量")
+        if "Python" in mod["stacks"]:
+            points.append("从 CI 确认 pytest/unittest、单测 `-k` 入口及 ruff/mypy/pyright 范围")
     return points
 
 
-def render(inv, target):
+def governance_summary(inv, lang="zh"):
+    gov = inv.get("governance") or {}
+    items = []
+    for key in ("ownership", "hooks", "commit", "templates", "security"):
+        items.extend(gov.get(key, []))
+    return listing(items, 8, lang)
+
+
+def render(inv, target, lang="zh"):
     """生成可重复推导的事实，项目特有的人工决策留在区块之外。"""
     agent = target == ROOT
+    if lang == "en":
+        lines = ["## Project Entrypoint" if agent else "## Quality Verification Basis", ""]
+        if agent:
+            lines.append("Read applicable rules in the target and ancestor directories before editing. Verify dependency boundaries and public contracts for cross-module changes.")
+            related = [p for p in ("ARCHITECTURE.md", "CONTRIBUTING.md", "SECURITY.md", QA) if p in inv["docs"]]
+            if related:
+                lines.append("Related docs: " + listing(related, lang=lang) + ".")
+            if gov_text := governance_summary(inv, lang):
+                lines.append("Change governance & hooks: " + gov_text + ".")
+            nested = [p for p in inv["docs"] if p.endswith("/AGENTS.md") or p.endswith("AGENTS.override.md")]
+            if nested:
+                lines.append("Scoped rules: " + listing(nested, lang=lang) + ".")
+        else:
+            lines.append("Static clues only. Verify actual scripts, arguments, and environment before running; prefer targeted single-file tests for fast loops, and distinguish passed, failed, and unverified checks.")
+            lines.append("Verify changed behaviors and failure paths. Never silently skip tests, weaken or rewrite existing assertions, widen ignore lists, or relax thresholds to pass checks; assertion changes must cite the contract change.")
+            lines.append("- CI entrypoints: " + (listing(inv["ci"], lang=lang) or "none detected; check external pipelines"))
+            if "ci_sha256" in inv:
+                lines.append("  <!-- ci-sha256=" + inv["ci_sha256"] + " -->")
+            lines.append("- Tooling configs: " + (listing(inv["configs"], lang=lang) or "check manifests and parent toolchains"))
+            if gov_text := governance_summary(inv, lang):
+                lines.append("- Governance & security: " + gov_text)
+        lines.append("")
+        for index, (key, mod) in enumerate(inv["modules"].items()):
+            if agent and index >= 12:
+                lines.append(f"{len(inv['modules'])} modules total (showing first 12). Inspect local manifests and scoped rules per directory.")
+                break
+            tags = " / ".join(mod["stacks"])
+            line = "- " + code(key) + " · " + tags + " — "
+            if agent:
+                line += listing(mod["evidence"] or mod["sources"].values(), lang=lang)
+            else:
+                if mod["scripts"]:
+                    prefix = "Candidate commands " if mod["manager"] else "Script names "
+                    line += prefix + listing(commands(mod), 16, lang=lang) + ". "
+                else:
+                    line += "Verify commands from build manifests and CI. "
+                if mod.get("py_tools"):
+                    line += "Python tools " + listing(mod["py_tools"], 8, lang=lang) + ". "
+                if mod.get("presets"):
+                    line += "CMake presets " + listing(mod["presets"], 8, lang=lang) + ". "
+                line += ("Test samples " + listing(mod["tests"], 1, lang=lang)) if mod["tests"] else "No common test naming matched; verify."
+            lines.append(line)
+            if not agent and "scripts_sha256" in mod:
+                lines.append("  <!-- scripts-sha256=" + mod["scripts_sha256"] + " -->")
+            if not agent and "config_sha256" in mod:
+                lines.append("  <!-- config-sha256=" + mod["config_sha256"] + " -->")
+            if not agent and (points := review_points(mod, lang)):
+                lines.append("  - Verify: " + "; ".join(points) + ".")
+        if not inv["modules"]:
+            lines.append("No supported modules detected yet; verify from build documentation.")
+        return "\n".join(lines).rstrip()
+
     lines = ["## 项目工作入口" if agent else "## 质量检查依据", ""]
     if agent:
         lines.append("修改前先读目标目录及祖先目录的适用规则。跨模块改动先核对依赖方向与公开接口。")
-        related = [p for p in ("ARCHITECTURE.md", "CONTRIBUTING.md", QA) if p in inv["docs"]]
+        related = [p for p in ("ARCHITECTURE.md", "CONTRIBUTING.md", "SECURITY.md", QA) if p in inv["docs"]]
         if related:
-            lines.append("相关约定见 " + listing(related) + "。")
+            lines.append("相关约定见 " + listing(related, lang=lang) + "。")
+        if gov_text := governance_summary(inv, lang):
+            lines.append("变更审批与钩子见 " + gov_text + "。")
         nested = [p for p in inv["docs"] if p.endswith("/AGENTS.md") or p.endswith("AGENTS.override.md")]
         if nested:
-            lines.append("局部规则见 " + listing(nested) + "。")
+            lines.append("局部规则见 " + listing(nested, lang=lang) + "。")
     else:
-        lines.append("以下为静态线索。核对实际脚本、参数和运行环境后再执行，完成时区分通过、失败和未验证。")
-        lines.append("验证改动影响的行为和失败路径。不要为通过检查而静默跳过测试、扩大忽略范围或放宽阈值。")
-        lines.append("- CI 入口　" + (listing(inv["ci"]) or "未识别，核对外部流水线"))
-        lines.append("- 工具配置　" + (listing(inv["configs"]) or "核对清单内配置与上级工具链"))
+        lines.append("以下为静态线索。核对实际脚本、参数和运行环境后再执行，优先用单文件或局部用例做快速验证，完成时区分通过、失败和未验证。")
+        lines.append("验证改动影响的行为和失败路径。禁止为通过检查而静默跳过测试、弱化或改写既有断言、扩大忽略范围或放宽阈值；修改既有断言须说明契约变更依据。")
+        lines.append("- CI 入口　" + (listing(inv["ci"], lang=lang) or "未识别，核对外部流水线"))
+        if "ci_sha256" in inv:
+            lines.append("  <!-- ci-sha256=" + inv["ci_sha256"] + " -->")
+        lines.append("- 工具配置　" + (listing(inv["configs"], lang=lang) or "核对清单内配置与上级工具链"))
+        if gov_text := governance_summary(inv, lang):
+            lines.append("- 变更与安全治理　" + gov_text)
     lines.append("")
     for index, (key, mod) in enumerate(inv["modules"].items()):
         if agent and index >= 12:
@@ -99,17 +232,23 @@ def render(inv, target):
         tags = " / ".join(mod["stacks"])
         line = "- " + code(key) + " · " + tags + " — "
         if agent:
-            line += listing(mod["evidence"] or mod["sources"].values())
+            line += listing(mod["evidence"] or mod["sources"].values(), lang=lang)
         else:
             if mod["scripts"]:
-                line += ("候选命令 " if mod["manager"] else "脚本名 ") + listing(commands(mod), 16) + "。"
+                line += ("候选命令 " if mod["manager"] else "脚本名 ") + listing(commands(mod), 16, lang=lang) + "。"
             else:
                 line += "从构建配置和 CI 核对命令。"
-            line += ("测试样例 " + listing(mod["tests"], 1)) if mod["tests"] else "未匹配常见测试命名，需核实。"
+            if mod.get("py_tools"):
+                line += "Python 工具节 " + listing(mod["py_tools"], 8, lang=lang) + "。"
+            if mod.get("presets"):
+                line += "CMake preset " + listing(mod["presets"], 8, lang=lang) + "。"
+            line += ("测试样例 " + listing(mod["tests"], 1, lang=lang)) if mod["tests"] else "未匹配常见测试命名，需核实。"
         lines.append(line)
         if not agent and "scripts_sha256" in mod:
             lines.append("  <!-- scripts-sha256=" + mod["scripts_sha256"] + " -->")
-        if not agent and (points := review_points(mod)):
+        if not agent and "config_sha256" in mod:
+            lines.append("  <!-- config-sha256=" + mod["config_sha256"] + " -->")
+        if not agent and (points := review_points(mod, lang)):
             lines.append("  - 待核实　" + "。".join(points) + "。")
     if not inv["modules"]:
         lines.append("尚未识别有支持证据的模块，需从构建说明核实。")
@@ -158,7 +297,15 @@ def replace_file(root, rel, before, after):
         stream.write(after)
     try:
         if before is None:
-            os.link(tmp, path)
+            try:
+                os.link(tmp, path)
+            except OSError as exc:
+                if exc.errno not in LINK_FALLBACK_ERRNOS:
+                    raise
+                safe(root, rel)
+                fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o666)
+                with os.fdopen(fd, "wb") as handle:
+                    handle.write(after)
         else:
             if safe(root, rel).read_bytes() != before:
                 raise ValueError(f"{rel} 已变化，请重新预览")
@@ -168,7 +315,7 @@ def replace_file(root, rel, before, after):
         tmp.unlink(missing_ok=True)
 
 
-def plan(args, root, inv):
+def plan(args, root, inv, lang="zh"):
     targets = {}
     if args.mode == "adapt":
         if not read(safe(root, ROOT)).strip():
@@ -178,7 +325,8 @@ def plan(args, root, inv):
                 raise ValueError("未知目标 " + name)
             adapter = ADAPTERS[name]
             if adapter:
-                targets[adapter[0]] = adapter[1]
+                content = COPILOT_TEXT[lang] if name == "copilot" else adapter[1]
+                targets[adapter[0]] = content
             else:
                 print(f"{name} 复用 AGENTS.md，请检查宿主发现范围")
     else:
@@ -211,12 +359,20 @@ def plan(args, root, inv):
             if before is not None and not region and not args.adopt:
                 print(rel, "手写文档，保持原样。可人工补丁或明确用 --adopt 追加")
                 continue
-            preview = block(render(inv, rel))
+            doc_lang = lang
+            if region and args.lang == "auto":
+                doc_lang = "en" if region[2].startswith(("## Project ", "## Quality ")) else "zh"
+            preview = block(render(inv, rel, doc_lang))
             section = preview.replace("\n", newline)
             if region:
                 new = old[:region.start()] + section + old[region.end():]
             else:
-                intro = old if old else ("# 项目协作规范" if rel == ROOT else "# 软件质量约束")
+                if old:
+                    intro = old
+                elif doc_lang == "en":
+                    intro = "# Project Collaboration Guidelines" if rel == ROOT else "# Software Quality Constraints"
+                else:
+                    intro = "# 项目协作规范" if rel == ROOT else "# 软件质量约束"
                 new = intro + newline * 2 + section + newline
         after = (b"\xef\xbb\xbf" if before and before.startswith(b"\xef\xbb\xbf") else b"") + new.encode()
         if after == before:
@@ -232,7 +388,22 @@ def audit(data):
     print("- 流水线　" + (listing(data["ci"]) or "未识别"))
     print("- 质量工具　" + (listing(data["configs"]) or "未识别独立配置"))
     print("- 规则与文档　" + (listing(data["policy"]["documents"]) or "未识别"))
-    print("- 宿主专用规则（只索引路径，需按客户端核对）　" + (listing(data["native_rules"]) or "未识别"))
+    gov = data.get("governance") or {}
+    gov_parts = []
+    for key, label in (
+        ("ownership", "所有权"),
+        ("hooks", "钩子"),
+        ("commit", "提交规范"),
+        ("templates", "PR 模板"),
+        ("security", "安全供应链"),
+        ("env_examples", "环境示例"),
+        ("agent_guardrails", "Agent 护栏"),
+        ("adrs", "ADR"),
+    ):
+        if gov.get(key):
+            gov_parts.append(f"{label}: {listing(gov[key], 4)}")
+    print("- 变更与安全治理　" + ("；".join(gov_parts) if gov_parts else "未识别，核对分支保护与外部配置"))
+    print("- 宿主专用规则（只索引路径并校验 frontmatter，需按客户端核对）　" + (listing(data["native_rules"]) or "未识别"))
     chain = data["context"]
     print("\n## Codex 项目指令 ·", code(chain["scope"]))
     print(f"\n按默认文件名估算 {chain['bytes']} / {chain['budget']} 字节。未读取全局设置，未验证实际加载。")
@@ -250,6 +421,10 @@ def audit(data):
         print("- 依据　" + listing(mod["evidence"] or mod["sources"].values()))
         print("- 测试线索　", mod["test_count"], listing(mod["tests"]))
         print("- 候选脚本　" + (listing(mod["commands"], 16) or "查阅构建配置及 CI"))
+        if mod.get("py_tools"):
+            print("- Python 工具节　" + listing(mod["py_tools"]))
+        if mod.get("presets"):
+            print("- CMake presets　" + listing(mod["presets"]))
         for point in mod["review_points"]:
             print("- 待核实　" + point)
     print("\n## 需确认\n")
@@ -273,13 +448,14 @@ def main():
     flags.add_argument("--check", action="store_true", help="存在待写差异时返回 1")
     parser.add_argument("--adopt", action="store_true", help="向未受管的现有文档末尾追加独立区块")
     parser.add_argument("--only", choices=["agents", "constraints", "both"], default="both")
+    parser.add_argument("--lang", choices=["auto", "zh", "en"], default="auto", help="生成与适配模板语言，默认随项目文档自动判断")
     parser.add_argument("--targets", help="逗号分隔，可选 " + ",".join(ADAPTERS))
     parser.add_argument("--candidate", type=Path, help="只读比较拟新增的 Markdown 片段")
     parser.add_argument("--target", help="候选拟加入的仓库相对规范路径，默认 AGENTS.md")
     parser.add_argument("--json", action="store_true", help="audit 或 conflicts 输出完整 JSON")
     parser.add_argument("--scope", help="audit 估算 Codex 项目指令的相对工作目录，不缩小全仓检查范围")
     parser.add_argument("--budget", type=int, help="audit 使用的 Codex 项目指令字节预算，默认 32768")
-    parser.add_argument("--strict", action="store_true", help="将待复核差异和未匹配候选行也列为阻断")
+    parser.add_argument("--strict", action="store_true", help="将待复核差异、过期规则和未匹配候选行也列为阻断")
     args = parser.parse_args()
     root = args.root.resolve(strict=True)
     if not root.is_dir():
@@ -288,6 +464,8 @@ def main():
         parser.error("仅 adapt 需要 --targets")
     if args.mode not in ("generate", "update") and (args.adopt or args.only != "both"):
         parser.error("--adopt 和 --only 用于 generate 或 update")
+    if args.mode not in ("generate", "update", "adapt") and args.lang != "auto":
+        parser.error("--lang 仅用于 generate、update 或 adapt")
     if args.mode == "scan" and (args.write or args.check):
         parser.error("扫描只输出结果")
     if args.mode == "audit" and args.write:
@@ -322,13 +500,17 @@ def main():
         if not args.json and inv["notes"] and args.mode != "audit":
             print("待确认", json.dumps(inv["notes"], ensure_ascii=False))
         if args.mode in ("generate", "update", "adapt"):
-            changes = plan(args, root, inv)
+            lang = detect_lang(root, inv) if args.lang == "auto" else args.lang
+            changes = plan(args, root, inv, lang)
         result = inspect(root, inv, changes, candidate)
         blocked = result["counts"]["conflict"] or (args.strict and (
-            result["counts"]["review"] or result["unmatched_candidate_lines"]))
+            result["counts"]["review"] or result["unmatched_candidate_lines"] or result.get("expired")))
         if args.mode == "audit":
             scope = directory(root, args.scope or ".")
-            data = audit_data(root, inv, scope, args.budget or BUDGET, extract, render, review_points, commands)
+            data = audit_data(
+                root, inv, scope, args.budget or BUDGET,
+                extract, render, review_points, commands, policy=result,
+            )
             data["policy"] = result
             failed = any(item["level"] == "error" or args.strict for item in data["issues"])
             status = 3 if blocked else int(failed)

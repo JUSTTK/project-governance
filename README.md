@@ -1,8 +1,8 @@
 # project-governance
 
-让编码 Agent 在动手前读懂项目已有的约定。这个 Skill 会扫描仓库、整理开发规范、审计质量检查、增量更新文档，并为多个 Agent 复用同一套规则。**默认只读**，可以先查看计划和冲突，再决定哪些内容写入项目。
+让编码 Agent 在动手前读懂项目已有的约定。这个 Skill 会扫描仓库、整理开发规范、审计代码/测试/提交/安全供应链与质量门禁、增量更新文档，并为多个 Agent 复用同一套规则。**默认只读**，可以先查看计划和冲突，再决定哪些内容写入项目。
 
-支持 Vue、React、Go、Java、C、C++、Python 及混合仓库。随附的命令行工具只需要 Python 3.10 或更高版本，使用标准库，扫描时不会执行项目脚本。
+支持 Vue、React、Go、Java、Kotlin、Rust、C、C++、Python 及混合仓库。随附的命令行工具只需要 Python 3.10 或更高版本，使用标准库，扫描时不会执行项目脚本。支持按项目文档自动切换中英文受管模板（`--lang auto|zh|en`）。
 
 [Skill 入口](SKILL.md) · [各 Agent 安装与调用](references/adapters.md) · [冲突检查](references/conflicts.md) · [离线 HTML 手册](references/usage.html) · [设计依据与评估方法](references/practices.md)
 
@@ -19,8 +19,8 @@ git clone https://github.com/JUSTTK/project-governance.git .agents/skills/projec
 在目标项目中打开新会话，尝试下面的只读任务。
 
 ```text
-$project-governance 扫描当前项目，检查规范、测试和质量门禁。
-列出冲突、重复、缺失项及证据路径，预览需要补充的规范。
+$project-governance 扫描当前项目，检查代码规范、测试有效性、提交与安全供应链门禁。
+列出冲突、重复、过期例外、缺失项及证据路径，预览需要补充的规范。
 只在对话里展示，不修改文件。
 ```
 
@@ -28,10 +28,10 @@ $project-governance 扫描当前项目，检查规范、测试和质量门禁。
 
 | 操作 | 输出 |
 | --- | --- |
-| `scan` | 模块、技术栈、构建清单、测试与 CI 线索，输出 JSON |
-| `audit` | 输出 Markdown 或 JSON，检查项目指令加载顺序、文档导入、规范漂移和测试线索 |
-| `conflicts` | 比对已有规范或候选条款，列出位置、适用范围和处置建议 |
-| `generate` | 预览或生成 AGENTS.md、CONSTRAINTS.md |
+| `scan` | 模块、9 类技术栈、构建清单、测试、CI/配置摘要、提交与安全治理资产、Agent 护栏线索，输出 JSON |
+| `audit` | 输出 Markdown 或 JSON，检查指令加载顺序、行数膨胀、多入口漂移、原生规则 frontmatter、本地链接、CI/受管区漂移、过期规则和测试线索 |
+| `conflicts` | 比对已有规范或候选条款，列出位置、适用范围、过期规则和处置建议 |
+| `generate` | 预览或生成 AGENTS.md、CONSTRAINTS.md（支持 `--lang auto\|zh\|en`） |
 | `update` | 更新已有文档的自动维护区，保留区块外的手写内容 |
 | `adapt` | 为指定 Agent 复用已有入口或补齐缺失的引用文件 |
 
@@ -43,7 +43,7 @@ $project-governance 扫描当前项目，检查规范、测试和质量门禁。
 python -X utf8 -B ".agents/skills/project-governance/scripts/govern.py" scan .
 python -X utf8 -B ".agents/skills/project-governance/scripts/govern.py" audit . --scope . --json --check
 python -X utf8 -B ".agents/skills/project-governance/scripts/govern.py" conflicts . --check --json
-python -X utf8 -B ".agents/skills/project-governance/scripts/govern.py" generate . --only agents
+python -X utf8 -B ".agents/skills/project-governance/scripts/govern.py" generate . --only agents --lang auto
 python -X utf8 -B ".agents/skills/project-governance/scripts/govern.py" update . --only agents --adopt
 ```
 
@@ -56,13 +56,13 @@ python -X utf8 -B ".agents/skills/project-governance/scripts/govern.py" update .
 | 保留手写正文，预览在文末追加自动维护区的效果 | `--adopt` |
 | 保留手写正文，追加自动维护区并保存 | `--adopt --write` |
 
-只有 `generate` 和 `update` 支持 `--adopt`。已有自动维护区时只刷新原区。文件缺失时 `generate` 可以新建，`update` 会跳过。详见[维护流程](references/workflow.md)。
+只有 `generate` 和 `update` 支持 `--adopt`。已有自动维护区时只刷新原区。文件缺失时 `generate` 可以新建，`update` 会跳过。`generate`、`update`、`adapt` 支持 `--lang auto|zh|en`。详见[维护流程](references/workflow.md)。
 
 ### 检查边界
 
-写入前会检查已识别的规则冲突。明确冲突会阻止整批脚本写入。配合 `--check` 或 `--write` 使用 `--strict` 时，待复核的差异也会阻断。候选比对还会检查未匹配的候选正文行。
+写入前会检查已识别的规则冲突。明确冲突会阻止整批脚本写入。配合 `--check` 或 `--write` 使用 `--strict` 时，待复核差异、已过期 `pg-rule` 规则以及未匹配的候选正文行也会阻断。
 
-自动检查只覆盖部分自然语言表达和显式标记。复杂的跨模块条件、例外和业务约束仍需结合原文、实现及测试判断。可进一步阅读[技术栈检查表](references/stacks.md)和[质量审计清单](references/audit.md)。
+自动检查只覆盖部分通用工程表达、显式 `pg-rule` 标记与静态配置元数据。复杂的跨模块条件、业务不变量、真实测试杀伤力与宿主运行时行为仍需结合原文、实现及测试判断。可进一步阅读[技术栈检查表](references/stacks.md)和[质量审计清单](references/audit.md)。
 
 ## 诊断项目指令
 
@@ -70,13 +70,13 @@ python -X utf8 -B ".agents/skills/project-governance/scripts/govern.py" update .
 
 ```text
 $project-governance 请从根目录分析我当前工作目录的规则加载顺序。
-列出被同级文件遮盖的规则、可能超出上下文预算的文件和循环导入。
+列出被同级文件遮盖的规则、超出预算或行数过长的文件、原生规则 frontmatter 异常和循环导入。
 把推断和客户端已验证的结果分开，只读报告。
 ```
 
-`audit . --scope src --json` 中的 src 应换为项目内存在的相对目录。此参数只改变 Codex 项目指令估算范围。审计仍覆盖仓库根下的全部可见模块。默认预算为 32768 字节，可用 `--budget` 指定实际配置。脚本不会读取用户级设置，也不会自动把各厂商的路径规则当作全局指令。
+`audit . --scope src --json` 中的 `src` 应换为项目内存在的相对目录。此参数只改变 Codex 项目指令估算范围。审计仍覆盖仓库根下的全部可见模块。默认预算为 32768 字节，可用 `--budget` 指定实际配置。脚本不会读取用户级设置，也不会回显敏感配置或规则原文。
 
-`audit --check` 在文档检查失败时返回 1，处理错误返回 2，规范阻断返回 3。严格模式还将复核项计入检查。详见[报告字段与检查范围](references/audit.md)。
+`audit --check` 在文档检查失败（含失效本地链接、循环导入、受管区或 CI 漂移、摘要异常）时返回 1，处理错误返回 2，规范阻断返回 3。严格模式还将复核项与过期规则计入检查。详见[报告字段与检查范围](references/audit.md)。
 
 ## 维护与回归测试
 
@@ -84,6 +84,7 @@ $project-governance 请从根目录分析我当前工作目录的规则加载顺
 
 ```sh
 python -X utf8 -B -m unittest discover -s tests -v
+python -X utf8 -B scripts/govern.py audit . --scope . --check
 ```
 
-测试会创建临时项目，验证多语言识别、写入范围、目录加载、文档完整性和冲突处理。另有[七组 Agent 行为评估场景](references/practices.md)，用于验证真实会话。
+测试会创建临时项目，验证多语言识别、双语受管模板、写入范围、目录加载、frontmatter 与本地链接完整性、CI/配置漂移及冲突/到期规则处理。另有[九组 Agent 行为评估场景](references/practices.md)，用于验证真实会话。

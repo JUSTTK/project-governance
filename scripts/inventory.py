@@ -6,6 +6,11 @@ from pathlib import Path, PurePosixPath
 import re
 import stat
 
+try:
+    import tomllib
+except ImportError:  # Python 3.10 降级为不解析 TOML 工具节
+    tomllib = None
+
 IGNORE = set("""
 .git .hg .svn .idea .vscode .venv venv env __pycache__ .pytest_cache .mypy_cache
 .ruff_cache .tox .nox .cache .next .nuxt .output .gradle .mvn .yarn .pnpm-store
@@ -14,6 +19,7 @@ node_modules vendor third_party external build dist out target coverage site-pac
 """.split())
 MARKERS = {
     "go.mod": "Go", "go.work": "Go",
+    "Cargo.toml": "Rust",
     "pom.xml": "Maven", "build.gradle": "Gradle", "build.gradle.kts": "Gradle",
     "CMakeLists.txt": "CMake", "meson.build": "Meson",
     "pyproject.toml": "Python", "requirements.txt": "Python", "setup.py": "Python",
@@ -21,16 +27,63 @@ MARKERS = {
 }
 LOCKS = {"pnpm-lock.yaml": "pnpm", "package-lock.json": "npm", "yarn.lock": "yarn",
          "bun.lock": "bun", "bun.lockb": "bun"}
+PY_LOCKS = {"uv.lock": "uv", "poetry.lock": "poetry", "pdm.lock": "pdm", "Pipfile.lock": "pipenv"}
 INFO = {"AGENTS.md", "AGENTS.override.md", "CLAUDE.md", "GEMINI.md", "CONSTRAINTS.md",
-        "ARCHITECTURE.md", "CONTRIBUTING.md", "copilot-instructions.md"}
-CHECKS = {"check", "lint", "typecheck", "check:type", "type-check", "format:check",
-          "test", "test:unit", "test:ci", "build", "verify", "api:check", "size:scan",
-          "ui:patch:check", "lint:tw", "test:e2e"}
-EXTENSIONS = {".vue": "Vue", ".jsx": "JSX", ".tsx": "JSX", ".java": "Java",
-              ".c": "C", ".cc": "C++", ".cpp": "C++", ".cxx": "C++", ".hpp": "C++",
-              ".go": "Go", ".py": "Python", ".ts": "TS", ".js": "JS"}
-TEST = re.compile(r"(?:^|/)(?:__tests__|tests?|src/test)/|(?:^|/)test_[^/]+\.(?:py|c|C|cc|cpp|cxx)$|"
-                  r"(?:_test\.(?:go|py|c|C|cc|cpp|cxx)|Tests?\.java|\.(?:spec|test)\.[cm]?[jt]sx?)$")
+        "ARCHITECTURE.md", "CONTRIBUTING.md", "SECURITY.md", "copilot-instructions.md"}
+ENV_EXAMPLES = {".env.example", ".env.sample", ".env.template", ".env.schema"}
+CHECK_SCRIPT = re.compile(
+    r"^(?:check|lint|typecheck|type[-:]?check|tsc|format|fmt|test|spec|e2e|"
+    r"build|verify|audit|security|codegen|ci|validate|qa|knip)(?:[:_-][a-z0-9._-]+)*$"
+    r"|^[a-z0-9._-]+:(?:check|lint|type|types|typecheck|format|fmt|test|unit|e2e|"
+    r"integration|ci|verify|audit|coverage|build)$",
+    re.I,
+)
+SKIP_SCRIPT_TOKEN = re.compile(
+    r"(?:^|[:_-])(?:watch|dev|serve|start|fix|write|debug|preview|clean|release|publish|deploy)(?:$|[:_-])",
+    re.I,
+)
+STUB_SCRIPT = re.compile(r"^(?::|true|exit\s+0|echo\s+.+)$", re.I)
+SWALLOW_SCRIPT = re.compile(
+    r"\|\|\s*(?:true|:|exit\s+0)\b|;\s*(?:true|exit\s+0)\s*$|--passWithNoTests\b|-DskipTests\b|-Dmaven\.test\.skip\b",
+    re.I,
+)
+EXTENSIONS = {
+    ".vue": "Vue", ".jsx": "JSX", ".tsx": "JSX", ".java": "Java", ".kt": "Kotlin",
+    ".rs": "Rust", ".c": "C", ".cc": "C++", ".cpp": "C++", ".cxx": "C++", ".hpp": "C++",
+    ".go": "Go", ".py": "Python", ".ts": "TS", ".js": "JS",
+}
+TEST = re.compile(
+    r"(?:^|/)(?:__tests__|tests?|specs?|e2e|integration|src/test|src/it)/|"
+    r"(?:^|/)test_[^/]+\.(?:py|c|C|cc|cpp|cxx|rs)$|"
+    r"(?:(?:_test|_spec|_unittest)\.(?:go|py|c|C|cc|cpp|cxx|rs)|"
+    r"(?:Tests?|IT|Spec|TestCase)\.(?:java|kt)|"
+    r"\.(?:spec|test|e2e|cy)\.(?:[cm]?[jt]sx?|vue))$",
+)
+PY_TOOL_SECTIONS = {
+    "pytest", "ruff", "mypy", "pyright", "basedpyright", "coverage", "flake8",
+    "black", "isort", "bandit", "importlinter", "pdm", "poetry", "uv", "hatch", "tox",
+}
+AGENT_GUARDRAIL_PATHS = (
+    ".claude/settings.json",
+    ".cursor/hooks.json",
+    ".mcp.json",
+    ".vscode/mcp.json",
+    ".codex/config.toml",
+    ".gemini/settings.json",
+)
+CONFIG_PATTERN = re.compile(
+    r"(?:\.?oxlint.+|\.?eslintrc.*|eslint\.config\..+|oxfmt\.config\..+|biome\.jsonc?|"
+    r"\.?prettierrc.*|prettier\.config\..+|tsconfig.*\.json|vitest\.config\..+|"
+    r"jest\.config\..+|playwright\.config\..+|cypress\.config\..+|knip\.jsonc?|"
+    r"\.dependency-cruiser\..+|turbo\.json|nx\.json|pnpm-workspace\.yaml|"
+    r"\.clang-tidy|\.clang-format|\.golangci\..+|checkstyle\.xml|detekt\.ya?ml|"
+    r"rustfmt\.toml|\.rustfmt\.toml|clippy\.toml|\.clippy\.toml|Cargo\.lock|"
+    r"ruff\.toml|\.ruff\.toml|mypy\.ini|pyrightconfig\.json|pytest\.ini|tox\.ini|\.flake8|"
+    r"uv\.lock|poetry\.lock|pdm\.lock|CMakePresets\.json|Makefile|Taskfile\.ya?ml|Justfile|"
+    r"mvnw|gradlew|libs\.versions\.toml|\.editorconfig|\.gitattributes|"
+    r"sonar-project\.properties|\.?gitleaks\.toml|\.semgrep.*|renovate\.json5?|"
+    r"dependabot\.ya?ml|\.pre-commit-config\.ya?ml|\.?lefthook\.ya?ml|commitlint\.config\..+|\.commitlintrc.*)"
+)
 MAX_BYTES = 1_000_000
 
 
@@ -62,11 +115,13 @@ def paths(root, notes):
             continue
         if parent == root / ".github" and "skills" in dirs:
             dirs.remove("skills")
+        if parent == root / ".husky" and "_" in dirs:
+            dirs.remove("_")
         dirs[:] = sorted(d for d in dirs if d not in IGNORE and not d.startswith("cmake-build-")
                          and not linked(parent / d))
         for name in names:
             path = parent / name
-            if name.startswith(".env") or linked(path) or not path.is_file():
+            if (name.startswith(".env") and name.lower() not in ENV_EXAMPLES) or linked(path) or not path.is_file():
                 continue
             files.add(path.relative_to(root).as_posix())
             if len(files) > 150000:
@@ -87,6 +142,10 @@ def package(root, rel, notes):
         return {}
 
 
+def is_check_script(name):
+    return bool(CHECK_SCRIPT.match(name)) and not bool(SKIP_SCRIPT_TOKEN.search(name))
+
+
 def manager(where, files, packages):
     """优先使用最近的 packageManager 或唯一锁文件。"""
     for base in (where, *where.parents):
@@ -98,6 +157,72 @@ def manager(where, files, packages):
         if tools:
             return next(iter(tools.items())) if len(tools) == 1 else (None, None)
     return None, None
+
+
+def py_manager(where, files):
+    """从最近目录的 Python 锁文件推断依赖管理工具。"""
+    for base in (where, *where.parents):
+        tools = {pm: str(base / key) for key, pm in PY_LOCKS.items() if str(base / key) in files}
+        if tools:
+            return next(iter(tools.items())) if len(tools) == 1 else (None, None)
+    return None, None
+
+
+def inspect_pyproject(root, rel, notes):
+    """仅提取已知质量/测试工具节名及其摘要，不回显具体配置内容。"""
+    if tomllib is None:
+        return [], None
+    try:
+        data = tomllib.loads(read(root / rel))
+    except (OSError, ValueError):
+        notes.append(f"无法解析 {rel}，未提取 Python 工具节")
+        return [], None
+    tool_cfg = data.get("tool")
+    if not isinstance(tool_cfg, dict):
+        return [], None
+    found = sorted(k for k in tool_cfg if k in PY_TOOL_SECTIONS)
+    if not found:
+        return [], None
+    subset = {k: tool_cfg[k] for k in found}
+    digest = hashlib.sha256(json.dumps(subset, sort_keys=True, default=str).encode()).hexdigest()
+    return found, digest
+
+
+def inspect_cmake_presets(root, rel, notes):
+    """仅提取 CMake preset 名称列表及摘要，不回显路径或环境变量值。"""
+    try:
+        data = json.loads(read(root / rel))
+        if not isinstance(data, dict):
+            raise ValueError
+    except (OSError, ValueError, RecursionError):
+        notes.append(f"无法解析 {rel}，未提取 CMake preset")
+        return [], None
+    names = []
+    for section in ("configurePresets", "testPresets"):
+        items = data.get(section)
+        if isinstance(items, list):
+            for entry in items:
+                if isinstance(entry, dict) and isinstance(entry.get("name"), str) and entry["name"].strip():
+                    names.append(entry["name"].strip())
+    unique = list(dict.fromkeys(names))
+    if not unique:
+        return [], None
+    payload = json.dumps(data, sort_keys=True).encode()
+    return unique[:8], hashlib.sha256(payload).hexdigest()
+
+
+def digest_files(root, rels, notes, label):
+    if not rels:
+        return None
+    parts = {}
+    for rel in sorted(rels):
+        try:
+            parts[rel] = hashlib.sha256(read(root / rel).encode()).hexdigest()
+        except (OSError, ValueError):
+            notes.append(f"无法安全读取 {rel}，{label} 摘要未覆盖此文件")
+    if not parts:
+        return None
+    return hashlib.sha256(json.dumps(parts, sort_keys=True).encode()).hexdigest()
 
 
 def module_record():
@@ -123,6 +248,67 @@ def native_rules(root, files, notes):
     return sorted(result)
 
 
+def agent_guardrails(root):
+    """仅检测项目级 Agent 确定性护栏/MCP 配置文件是否存在，不读取也不回显内容。"""
+    found = []
+    for rel in AGENT_GUARDRAIL_PATHS:
+        path = root
+        ok = True
+        for part in PurePosixPath(rel).parts:
+            path = path / part
+            if not path.exists() or linked(path):
+                ok = False
+                break
+        if ok and path.is_file():
+            found.append(rel)
+    return sorted(found)
+
+
+def collect_governance(root, files):
+    ownership, templates, hooks, commit, security, env_examples, adrs = [], [], [], [], [], [], []
+    for rel in sorted(files):
+        p = PurePosixPath(rel)
+        name = p.name
+        lower = name.lower()
+        if name in {"CODEOWNERS", "OWNERS"}:
+            ownership.append(rel)
+        if lower == "pull_request_template.md" or (
+            rel.lower().startswith((".github/pull_request_template/", ".gitlab/merge_request_templates/"))
+            and lower.endswith(".md")
+        ):
+            templates.append(rel)
+        if (
+            rel.startswith(".husky/")
+            or name in {".pre-commit-config.yaml", ".pre-commit-config.yml", "lefthook.yml", "lefthook.yaml", ".lefthook.yml"}
+        ):
+            hooks.append(rel)
+        if re.fullmatch(
+            r"(?:commitlint\.config\..+|\.commitlintrc.*|\.czrc|\.cz\.json|\.releaserc.*|release-please-config\.json)",
+            name,
+        ) or rel == ".changeset/config.json":
+            commit.append(rel)
+        if (
+            name in {"SECURITY.md", ".gitleaks.toml", "gitleaks.toml", "renovate.json", "renovate.json5"}
+            or rel in {".github/dependabot.yml", ".github/dependabot.yaml"}
+            or name.startswith(".semgrep")
+        ):
+            security.append(rel)
+        if lower in ENV_EXAMPLES:
+            env_examples.append(rel)
+        if re.match(r"^(?:docs/)?adrs?/[^/]+\.md$", rel, re.I):
+            adrs.append(rel)
+    return {
+        "ownership": ownership,
+        "templates": templates,
+        "hooks": hooks,
+        "commit": commit,
+        "security": security,
+        "env_examples": env_examples,
+        "adrs": adrs[:12],
+        "agent_guardrails": agent_guardrails(root),
+    }
+
+
 def scan(root):
     notes = []
     files = paths(root, notes)
@@ -145,19 +331,39 @@ def scan(root):
                     mod["stacks"].append(label)
             scripts = pkg.get("scripts")
             if isinstance(scripts, dict):
-                mod["scripts"] = sorted(k for k in CHECKS if isinstance(scripts.get(k), str) and scripts[k].strip())
+                mod["scripts"] = sorted(
+                    k for k, v in scripts.items()
+                    if isinstance(v, str) and v.strip() and is_check_script(k)
+                )
                 if mod["scripts"]:
                     # 只输出选定脚本的联合摘要，用于发现同名命令的行为变化。
                     values = {name: scripts[name] for name in mod["scripts"]}
                     payload = json.dumps(values, sort_keys=True).encode()
                     mod["scripts_sha256"] = hashlib.sha256(payload).hexdigest()
                 for name in mod["scripts"]:
-                    if re.fullmatch(r"(?:true|exit 0|echo\s+.+)", scripts[name].strip(), re.I):
+                    body = scripts[name].strip()
+                    if STUB_SCRIPT.fullmatch(body):
                         notes.append(f"{rel} 的 {name} 可能是占位脚本，核实其退出条件")
+                    elif SWALLOW_SCRIPT.search(body):
+                        notes.append(f"{rel} 的 {name} 包含忽略失败或空测试通过参数，核实门禁有效性")
+        elif path.name == "pyproject.toml":
+            tools, digest = inspect_pyproject(root, rel, notes)
+            if tools:
+                mod["py_tools"] = tools
+            if digest:
+                mod["config_sha256"] = digest
         mod["stacks"].append(MARKERS[path.name])
     manifest_roots = set(modules)
     for rel in sorted(files):
         path = PurePosixPath(rel)
+        if path.name == "CMakePresets.json":
+            key = str(path.parent)
+            if key in modules:
+                presets, digest = inspect_cmake_presets(root, rel, notes)
+                if presets:
+                    modules[key]["presets"] = presets
+                if digest and "config_sha256" not in modules[key]:
+                    modules[key]["config_sha256"] = digest
         # 大写 .C 常按 C++ 翻译单元处理，通用 .h 不推断语言。
         lang = "C++" if path.suffix == ".C" else EXTENSIONS.get(path.suffix.lower())
         if not lang:
@@ -182,13 +388,18 @@ def scan(root):
         mod["test_count"] = len(mod["tests"])
         mod["tests"] = mod["tests"][:3]
         tags = set(mod["stacks"])
-        tags.update(set(mod["sources"]) & {"Vue", "Java", "C", "C++", "Go"})
+        tags.update(set(mod["sources"]) & {"Vue", "Java", "Kotlin", "Rust", "C", "C++", "Go"})
         if not tags:
             tags.update(mod["sources"])
         if key in packages:
             mod["manager"], mod["manager_source"] = manager(PurePosixPath(key), files, packages)
             if not mod["manager"]:
                 notes.append(f"{key} 包管理器不确定，核实后再执行脚本")
+        if "Python" in tags:
+            pm, pm_src = py_manager(PurePosixPath(key), files)
+            if pm:
+                mod["py_manager"] = pm
+                mod["py_manager_source"] = pm_src
         mod["stacks"] = sorted(tags)
     native = native_rules(root, files, notes)
     native_set = set(native)
@@ -196,10 +407,19 @@ def scan(root):
     ci = sorted(f for f in files if f in {".gitlab-ci.yml", "Jenkinsfile", "azure-pipelines.yml",
                                          ".circleci/config.yml", "bitbucket-pipelines.yml"}
                 or f.startswith(".github/workflows/") and f.endswith((".yml", ".yaml")))
-    configs = sorted(f for f in files if re.fullmatch(
-        r"(?:\.?oxlint.+|\.?eslintrc.*|eslint\.config\..+|oxfmt\.config\..+|tsconfig.*\.json|"
-        r"vitest\.config\..+|\.clang-tidy|\.clang-format|\.golangci\..+|checkstyle\.xml|"
-        r"ruff\.toml|mypy\.ini|pytest\.ini|tox\.ini|CMakePresets\.json|Makefile|mvnw|gradlew)",
-        PurePosixPath(f).name))
-    return {"modules": dict(sorted(modules.items())), "docs": docs, "ci": ci,
-            "configs": configs, "native_rules": native, "notes": notes, "files_considered": len(files)}
+    ci_sha256 = digest_files(root, ci, notes, "CI")
+    configs = sorted(f for f in files if CONFIG_PATTERN.fullmatch(PurePosixPath(f).name))
+    governance = collect_governance(root, files)
+    result = {
+        "modules": dict(sorted(modules.items())),
+        "docs": docs,
+        "ci": ci,
+        "configs": configs,
+        "governance": governance,
+        "native_rules": native,
+        "notes": notes,
+        "files_considered": len(files),
+    }
+    if ci_sha256:
+        result["ci_sha256"] = ci_sha256
+    return result
