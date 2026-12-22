@@ -6,6 +6,11 @@
 
 [Skill 入口](SKILL.md) · [各 Agent 安装与调用](references/adapters.md) · [冲突检查](references/conflicts.md) · [离线 HTML 手册](references/usage.html) · [设计依据与评估方法](references/practices.md)
 
+## 作用与职责边界
+
+- **本 Skill 负责**：生成和维护规范文档（`AGENTS.md`、`CONSTRAINTS.md` 与多宿主入口）及静态审计/冲突检查，让 Agent 明确规矩、跑对测试、不弱化既有断言；**不自动安装或修改 Git Hooks、CI 或依赖，不会在 `git commit` 时自动拦截**。
+- **完整提交闭环**：配合目标项目自身的 **Git Hooks + CI（接入 `govern.py audit/conflicts/update --check`）+ `CODEOWNERS`**，形成 **编码时 Agent 按索引自检 → 提交时本地拦格式/密钥/commit 规范 → PR 时 CI 强拦测试/安全/规范漂移与冲突** 的闭环。
+
 ## 快速开始
 
 以 Codex 项目级安装为例，在**要治理的项目根目录**执行以下命令。若已安装同名 Skill，先核对已有版本，避免重复安装。
