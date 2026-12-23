@@ -47,13 +47,15 @@ python -X utf8 -B "$HOME/.codex/skills/project-governance/scripts/govern.py" con
 | `py-typechecker` | `mypy`、`pyright`、`basedpyright` | Python 类型检查器单值互斥 |
 | `js-module` | `esm`、`cjs` | ES Modules 与 CommonJS 显式要求/禁用互斥 |
 | `commit-style` | `conventional`、`!conventional` | 约定式提交（Conventional Commits）要求与禁用互斥 |
-| `commit-signing` | `required`、`optional` | GPG/SSH 签名提交强制与非强制互斥 |
+| `commit-signing` | `required`、`optional`、`forbidden` | 区分必须签名、允许自行决定、禁止签名 |
 | `merge-strategy` | `squash`、`rebase`、`merge` | PR 合并策略单值互斥 |
 | `test-layout` | `colocated`、`central` | 同级 `__tests__` 和集中 `tests` 的明确规定 |
 | `file-lines` | `800-logical`、`300-raw` | 阈值或口径有差异时复核 |
 | `claude-mode` | `import`、`copy` | 仅导入与保存完整副本互斥 |
 
-项目特有的框架、架构或临时例外决策，由维护者在对应规范的手写区加入独占一行的 `pg-rule` 标记，原文照常保留。支持可选元数据 `expires=YYYY-MM-DD` 与 `owner=@team`，便于追踪临时豁免到期时间。下面仅为示例，不默认要求采用这些取值。
+“禁止未签名提交”和 “Require signed commits” 都要求签名。“不强制签名提交”和 “Commit signing is optional” 都允许自行决定。“禁止签名提交”则明确要求不签名。三种要求在同一范围、同一条件下取值不一致会阻断。遇到带条件的例外、复杂否定或多个对象，复核实际语义。无法用自然语言明确表达时，可用下方标记直接声明 `commit-signing = required` 等值。
+
+项目特有的框架、架构或临时例外决策，由维护者在对应规范的手写区加入独占一行的 `pg-rule` 标记，原文照常保留。支持可选元数据 `expires=YYYY-MM-DD` 与 `owner=@team`，各至多一次，推荐用分号分隔，不允许空项。到期日按运行环境本地日期计算，当天仍有效，次日开始提示过期。下面仅为示例，不默认要求采用这些取值。
 
 ```markdown
 本模块的 C 源文件使用 C17，且前端不引入 vue-router。

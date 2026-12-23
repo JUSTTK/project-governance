@@ -1,17 +1,19 @@
 import errno
 import json
 import os
-from pathlib import Path
 import subprocess
 import sys
-from tempfile import TemporaryDirectory
 import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from unittest import mock
 
-SKILL = Path(__file__).resolve().parents[1]
-ENTRY = SKILL / "scripts" / "govern.py"
-sys.path.insert(0, str(SKILL / "scripts"))
-import govern  # noqa: E402
+if __package__:
+    from .skill_modules import SCRIPTS, govern
+else:
+    from skill_modules import SCRIPTS, govern
+
+ENTRY = SCRIPTS / "govern.py"
 
 
 class Cases(unittest.TestCase):
@@ -46,7 +48,7 @@ class Cases(unittest.TestCase):
             "native": ("CMakeLists.txt", "project(native LANGUAGES CXX)", "tests/codec_unittest.cc", "C++"),
             "jobs": ("pyproject.toml", "[project]", "tests/test_worker.py", "Python"),
         }
-        for key, (manifest, body, test, label) in stacks.items():
+        for key, (manifest, body, test, _label) in stacks.items():
             self.file(key + "/" + manifest, body)
             self.file(key + "/" + test)
         self.file("node_modules/ignored/package.json", "{}")

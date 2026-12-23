@@ -1,9 +1,9 @@
 """检查仓库内的规则入口、上下文健康度、原生规则头与文档引用，不执行项目代码或加载用户配置。"""
-from pathlib import Path, PurePosixPath
 import re
+from pathlib import Path, PurePosixPath
 from urllib.parse import unquote
 
-from inventory import IGNORE, linked, read
+from inventory import IGNORE, linked, read, scan
 
 BUDGET = 32 * 1024
 LINE_LIMIT = 250
@@ -280,6 +280,7 @@ def audit_data(root, inv, scope, budget, extract, render, review_points, command
     chain = context(root, docs, scope, budget, issues)
     inspect_doc_health(docs, issues)
     inspect_native_frontmatter(root, inv["native_rules"], issues)
+    inventories = {".": inv}
     for rel, body in docs.items():
         if not body.strip():
             issues.append(finding("doc.empty", rel, "空文档，确认此入口是否仍需要。"))
@@ -288,10 +289,15 @@ def audit_data(root, inv, scope, budget, extract, render, review_points, command
         except ValueError as exc:
             issues.append(finding("doc.integrity", rel, str(exc), level="error"))
             continue
-        if region and rel in ("AGENTS.md", "CONSTRAINTS.md"):
+        target = PurePosixPath(rel)
+        if region and target.name in ("AGENTS.md", "CONSTRAINTS.md"):
+            # generate 子目录时以该目录为扫描根，重新推导时保持相同语义。
+            base = str(target.parent)
+            if base not in inventories:
+                inventories[base] = scan(root / base)
             block_lang = "en" if region[2].startswith(("## Project ", "## Quality ")) else "zh"
-            if region[2].replace("\r\n", "\n") != render(inv, rel, block_lang):
-                issues.append(finding("doc.drift", rel, "受管事实已变化，先运行 update 预览。", level="error"))
+            if region[2].replace("\r\n", "\n") != render(inventories[base], target.name, block_lang):
+                issues.append(finding("doc.drift", rel, "受管事实已变化，请以文档所在目录为根预览 update。", level="error"))
     links, imports = inspect_links(root, docs)
     issues.extend(links)
     for guardrail in inv.get("governance", {}).get("agent_guardrails", []):

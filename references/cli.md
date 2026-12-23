@@ -1,0 +1,60 @@
+# CLI 和兼容性约定
+
+以当前 Skill 的 `scripts/govern.py` 为入口。命令中的 `<skill>` 换成可信安装目录。Python 3.10+ 即可运行常规检查。只有显式使用 Git 比较和历史提交检查时才需要本机 Git。任何命令都不会安装依赖、发起提交或自行保存报告。
+
+## 版本与安装包
+
+```sh
+python -X utf8 -B "<skill>/scripts/govern.py" --version
+python -X utf8 -B "<skill>/scripts/govern.py" doctor "<skill>" --check --json
+python -X utf8 -B "<skill>/scripts/govern.py" doctor "<另一安装目录>" --check --json
+```
+
+由当前版本比较指定副本的入口、脚本、参考文档和 Agent 元数据，不导入副本。报告区分同目录、缺失和内容不一致，忽略 UTF-8 BOM 和 CRLF 差异。版本空值表示无法判定。检查范围为 [发布清单](../scripts/release.py) 中的必需文件。它能发现缺件和副本漂移，不能验证上游身份或发现所有额外文件。只比较显式路径，不遍历个人设置。安装前在可信源码目录运行自检，然后对目标再运行一次。保留用户自定义文件和原版本，以便回退。
+
+## 提交标题
+
+```sh
+python -X utf8 -B "<skill>/scripts/govern.py" commits . --base origin/main --check --json
+python -X utf8 -B "<skill>/scripts/govern.py" commits . --message-file "<消息文件>" --check
+```
+
+仅在项目采用约定式提交时使用。两种来源互斥。前者检查本地基准之后 HEAD 可达的非合并提交，从最新开始按 1 编号。后者检查消息首行，适合 commit-msg 或准备好的 squash 消息。只检查 `type(scope)!: description` 的标题骨架，scope 和 ! 可省略。允许自定义类型。正文、破坏性变更说明、签名、平台规则由 [变更审查](change-management.md) 单独核对。输出数量和违规序号，不回显标题。空范围和违规遇到 --check 都退出 1。
+
+## 工作区比较
+
+```sh
+python -X utf8 -B "<skill>/scripts/govern.py" audit . --base origin/main --changed-only --json
+python -X utf8 -B "<skill>/scripts/govern.py" audit . --changed-only --strict --check
+```
+
+- `--base` 使用本地 Git 分支、标签、提交或祖先引用，对照该提交与当前工作区的最终内容，包含暂存、未暂存和未忽略的新增文件。同一路径只报告最终结果。未指定基准的 `--changed-only` 使用 HEAD。先确保基准已在本地且正确，工具不 fetch、不 checkout、不调用目标脚本或自定义差异过滤器。
+- 只在完整检出的仓库根使用。路径沿用扫描器排除项，另外排除环境文件和护栏配置。比较普通文件内容，忽略常见换行转换，不解析重命名、权限变化或 LFS。超过单文件 8 MB 或总读取预算 256 MB 的内容可标为 unverified。风险提示仅比较 1 MB 内文本，未完整检查会提示 change.incomplete。
+- `changes.files` 记录路径及变化类型。对测试跳过、断言标记减少、静态检查豁免、部分 CI 吞错与 npm 依赖变化提供启发式复核。重构、移动和注释可能触发提示，条件分支和间接命令也可能漏检。需核实真实变更和执行结果。
+- `--changed-only` 聚焦变化路径、直接归属模块和全局问题，仍保留全部阻断项、策略与门禁。它不改变退出码。全库的 `--scope` 仅用于 Codex 指令链估算。
+
+## 对照报告和例外
+
+```sh
+python -X utf8 -B "<skill>/scripts/govern.py" audit . --baseline prior.json --json
+python -X utf8 -B "<skill>/scripts/govern.py" audit . --baseline prior.json --new-only --strict --check
+python -X utf8 -B "<skill>/scripts/govern.py" audit . --exceptions exceptions.json --strict --check
+```
+
+仅使用经审查、与本次范围和预算一致的完整 v1 报告作为基线。需要保存时由调用方显式留存 `audit --json` 输出，CLI 不更新基线。拒绝经过过滤的报告。对照依据是 issues 中的类别、路径、行号、级别和固定诊断消息指纹。相同指纹合并统计。comparison.absent 只表示本次未见，报告范围或工具升级也会影响差异。政策冲突和门禁等级需另外查看 policy、gates。
+
+默认对照只标 new 和 existing。只有显式 `--new-only --strict --check` 才允许已有普通复核提示通过。可放行类别限定为 context.bloat、context.multi_entry、context.budget、guardrail.review、native.frontmatter、test.unknown、ci.unknown 和 ref.unverified。审批基线时核对实际配置，指纹不含原文，不能证明原配置未变。硬错误、规则复核或冲突、到期项、扫描不完整、新增风险和外部失败均不可借此放行。
+
+例外文件使用如下格式。将占位指纹换成审计中具体问题的 64 位 fingerprint。每个指纹仅出现一次，仅限以上普通复核类别。到期当天仍有效，次日按本地日期提示过期。未匹配项只计数，理由不写入报告。不要在清单中放入日志或密钥。
+
+```json
+{"schema_version":1,"exceptions":[{"fingerprint":"<fingerprint>","owner":"@team","expires":"2030-01-31","reason":"迁移跟踪单 GOV-42"}]}
+```
+
+基线、例外和[外部门禁证据](quality-gates.md)需为 UTF-8 JSON 对象，最大 1 MB，拒绝重复键。应从受保护版本或可信流水线取得，避免直接采纳同一 PR 提供的放行决定。
+
+## 输出与升级
+
+- 版本 1 的 [audit JSON Schema](audit.schema.json) 允许增加字段。消费端按 schema_version 选择解析器，忽略未知字段，避免解析中文文案。tool_version 表示运行工具版本。旧版没有指纹的报告要重新生成，继续兼容原来的六个命令。
+- 退出码 0 表示命令正常完成，默认报告模式仍可能含风险。检查模式下 1 表示存在差异或检查失败，2 表示输入、读取或处理错误，3 表示规则阻断并优先于 1。处理错误写到标准错误流，不保证提供 JSON。
+- 升级后先预览 update。单来源摘要算法保持兼容，混合配置、测试扩展名和目录索引可能导致预期漂移。按目录核对后再授权写入，回退时一并恢复对应版本的受管文档，避免手工改摘要。

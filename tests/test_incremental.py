@@ -1,0 +1,187 @@
+"""使用隔离 Git 仓库、只读 CLI 和最小样例验证 v1 兼容边界。"""
+import json
+import os
+import subprocess
+import sys
+import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+if __package__:
+    from .skill_modules import SCRIPTS, history
+else:
+    from skill_modules import SCRIPTS, history
+
+ROOT = SCRIPTS.parent
+ENTRY = SCRIPTS / "govern.py"
+
+
+class Incremental(unittest.TestCase):
+    def setUp(self):
+        tmp = TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name).resolve()
+        self.put("AGENTS.md", "Sample")
+        self.put("pyproject.toml", "[tool.ruff]\nline-length = 110")
+        self.put("tests/test_example.py", "def test_ok():\n    assert True\n")
+        self.put(".github/workflows/test.yml", "name: test\n")
+
+    def put(self, name, body):
+        path = self.root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(body if isinstance(body, str) else json.dumps(body), encoding="utf-8")
+        return str(path)
+
+    def run_cli(self, mode, *args, expected=0, root=None):
+        result = subprocess.run([sys.executable, "-X", "utf8", "-B", str(ENTRY), mode, str(root or self.root),
+                                 *args], capture_output=True, encoding="utf-8", timeout=30)
+        self.assertNotIn("PRIVATE_MARKER", result.stdout + result.stderr)
+        self.assertEqual(result.returncode, expected, result.stderr)
+        if "--json" in args and expected != 2:
+            return json.loads(result.stdout)
+        return result.stdout
+
+    def audit(self, *args, expected=0):
+        return self.run_cli("audit", "--check", "--json", *args, expected=expected)
+
+    def git(self, *args):
+        env = {k: v for k, v in os.environ.items() if not k.upper().startswith("GIT_")}
+        env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
+        subprocess.run(["git", "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+                        "-c", "core.autocrlf=false", *args], cwd=self.root, env=env, check=True,
+                       timeout=15, capture_output=True)
+
+    def init(self):
+        self.git("init", "--quiet")
+        self.git("add", ".")
+        self.git("commit", "-qm", "test: first")
+
+    def test_baseline_only_with_explicit_ratchet(self):
+        self.put(".claude/settings.json", "PRIVATE_MARKER")
+        initial = self.audit()
+        self.assertEqual(initial["issues"][0]["id"], "guardrail.review")
+        path = self.put("prior.json", initial)
+        opts = ("--baseline", path, "--strict")
+        same = self.audit(*opts, expected=1)
+        self.assertEqual(same["comparison"], {"new": 0, "absent": 0, "existing": 1})
+        self.audit(*opts, "--new-only")
+        self.put(".mcp.json", "PRIVATE_MARKER")
+        changed = self.audit(*opts, "--new-only", expected=1)
+        self.assertEqual(changed["comparison"]["new"], 1)
+        self.put("AGENTS.md", "[bad](missing.md)")
+        prior = self.put("prior.json", self.audit(expected=1))
+        data = self.audit("--baseline", prior, "--new-only", "--strict", expected=1)
+        self.assertTrue(next(i for i in data["issues"] if i["id"] == "ref.missing")["blocking"])
+        self.audit("--new-only", expected=2)
+        self.audit("--baseline", self.put("prior.json", dict(initial, filtered=True)), expected=2)
+
+    def test_exceptions(self):
+        self.put(".mcp.json", "PRIVATE_MARKER")
+        issue = self.audit()["issues"][0]
+        entry = {"fingerprint": issue["fingerprint"], "owner": "@maintainer", "expires": "2099-01-01",
+                 "reason": "PRIVATE_MARKER"}
+        path = self.put("waive.json", {"schema_version": 1, "exceptions": [entry]})
+        args = ("--strict", "--exceptions", path)
+        data = self.audit(*args)
+        self.assertEqual(data["issues"][0]["severity"], "info")
+        self.assertFalse(data["issues"][0]["blocking"])
+        self.put(path, {"schema_version": 1, "exceptions": [dict(entry, expires="2001-01-01")]})
+        self.assertIn("exception.expired", {i["id"] for i in self.audit(*args, expected=1)["issues"]})
+        self.put(path, {"schema_version": 1, "exceptions": [entry, entry]})
+        self.audit(*args, expected=2)
+        self.put("AGENTS.md", "[bad](missing.md)")
+        issue = next(i for i in self.audit(expected=1)["issues"] if i["id"] == "ref.missing")
+        self.put(path, {"schema_version": 1, "exceptions": [dict(entry, fingerprint=issue["fingerprint"])]})
+        self.audit(*args, expected=2)
+
+    def test_evidence_and_schema(self):
+        path = self.put("records.json", {"schema_version": 1, "gates": {"tests": {"result": "failed", "enforced": True}}})
+        result = self.audit("--evidence", path, expected=1)
+        self.assertIn("gate.failed", [i["id"] for i in result["issues"]])
+        self.assertEqual(next(g for g in result["gates"] if g["id"] == "tests")["level"], 4)
+        spec = json.loads((ROOT / "references/audit.schema.json").read_text(encoding="utf-8"))
+        self.assertLessEqual(set(spec["required"]), set(result))
+        self.assertEqual(result["schema_version"], spec["properties"]["schema_version"]["const"])
+        for bad in ("null", '{"gates":{}, "gates":{}}', "PRIVATE_MARKER", '{"PRIVATE_MARKER":true}'):
+            self.put(path, bad)
+            self.audit("--evidence", path, expected=2)
+        self.run_cli("scan", "--baseline", path, expected=2)
+
+    def test_nested_drift(self):
+        self.put("app/go.mod", "module example")
+        self.run_cli("generate", "--write", root=self.root / "app")
+        self.audit()
+        self.put("app/lib/Cargo.toml", "")
+        result = self.audit(expected=1)
+        self.assertIn(("doc.drift", "app/AGENTS.md"), [(i["id"], i["source"]) for i in result["issues"]])
+        self.run_cli("update", "--write", root=self.root / "app")
+        self.audit()
+
+    def test_summary_reports_total_before_truncating_samples(self):
+        for n in range(4):
+            self.put(f"tests/test_input_{n}.py", "")
+        mod = self.audit()["modules"]["."]
+        self.assertEqual((mod["test_count"], len(mod["tests"])), (5, 3))
+        self.assertIn("等 5 项", self.run_cli("generate", "--lang", "zh"))
+        self.assertIn("(+4 more)", self.run_cli("generate", "--lang", "en"))
+
+    def test_delta(self):
+        self.put("other/package.json", {"packageManager": "npm@10"})
+        self.put("other/sample.test.js", "")
+        self.put(".mcp.json", "PRIVATE_MARKER")
+        self.put(".env", "PRIVATE_MARKER")
+        self.init()
+        self.put(".mcp.json", "PRIVATE_MARKER2")
+        self.put(".env", "PRIVATE_MARKER2")
+        self.put("tests/test_example.py", "@unittest.skip('PRIVATE_MARKER')\ndef test_ok(): pass\n")
+        self.put(".github/workflows/test.yml", "continue-on-error: true\n")
+        self.put("package.json", {"dependencies": {"new": "1.0"}, "scripts": {"test": "echo PRIVATE_MARKER"}})
+        self.put("feature.py", "x = 1 # noqa\n")
+        self.git("add", "feature.py")
+        self.assertFalse(history.monitored(".mcp.json"))
+        self.assertFalse(history.monitored(".env"))
+        data = self.audit("--changed-only")
+        self.assertNotIn("other", data["modules"])
+        self.assertNotIn(".mcp.json", data["changes"]["files"])
+        self.assertNotIn(".env", data["changes"]["files"])
+        self.assertEqual(data["changes"]["files"]["feature.py"], "added")
+        self.assertLessEqual({"change.skip", "change.assertions", "change.gate", "change.dependencies",
+                              "change.suppression"}, {i["id"] for i in data["issues"]})
+        self.audit("--base", "HEAD", "--strict", expected=1)
+        self.audit("--base", "nonexistent", expected=2)
+        self.git("update-index", "--skip-worktree", "feature.py")
+        self.audit("--changed-only", expected=2)
+
+    def test_changed_only_keeps_blocking(self):
+        self.put("sub/AGENTS.md", "[bad](absent.txt)")
+        self.init()
+        report = self.audit("--changed-only", expected=1)
+        self.assertEqual(report["changes"]["files"], {})
+        self.assertIn("ref.missing", {i["id"] for i in report["issues"]})
+
+    def test_python_fixtures_are_not_active_skips(self):
+        samples = 'fixture = "@unittest.skip(code)"\nsource = "x = 1 # noqa"\n'
+        self.assertEqual(list(history.review_change("test_a.py", "", samples)), [])
+        active = "@unittest.skip('temporary')\ndef test_it(): pass  # noqa: E704\n"
+        self.assertEqual([i["id"] for i in history.review_change("test_a.py", "", active)],
+                         ["change.skip", "change.suppression"])
+
+    def test_subjects(self):
+        self.init()
+        self.git("commit", "--allow-empty", "-qm", "PRIVATE_MARKER")
+        self.git("commit", "--allow-empty", "-qm", "feat(api)!: compatible test")
+        args = ("--check", "--json")
+        result = self.run_cli("commits", *args, "--base", "HEAD~2", expected=1)
+        self.assertEqual(result["invalid_positions"], [2])
+        self.run_cli("commits", *args, "--base", "HEAD~1")
+        self.run_cli("commits", *args, "--base", "HEAD", expected=1)
+        self.run_cli("commits", *args, "--message-file", self.put("msg", "fix: test\n\nPRIVATE_MARKER"))
+        self.run_cli("commits", *args, "--message-file", self.put("msg", "PRIVATE_MARKER"), expected=1)
+        self.run_cli("commits", *args, "--write", expected=2)
+
+    def test_different_install(self):
+        self.put("SKILL.md", "PRIVATE_MARKER")
+        result = self.run_cli("doctor", "--check", "--json", expected=1)
+        self.assertIn("SKILL.md", result["different"])
+        self.assertIn("scripts/govern.py", result["missing"])
+        self.assertFalse(result["same_location"])

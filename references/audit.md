@@ -20,6 +20,11 @@ JSON 版本 1 包含以下字段。
 | issues | `id` 为稳定类别，`level` 区分 `error` 与 `review`；新增 `context.bloat`、`context.multi_entry`、`native.frontmatter`、`guardrail.review`、`policy.expired`。`source` 及 `line` 定位证据，0 表示文件级 |
 | policy | 与 `conflicts` 相同的规则抽取、冲突、复核、重复与 `expired` 已过期规则明细 |
 | check_exit_code | 本次选项下若启用 `--check` 的预期退出码 |
+| tool_version、gates | [门禁证据](quality-gates.md)按类别记录声明、配置、执行结果、合并约束及外部来源。外部 failed 在检查时返回 1，规则阻断优先 |
+| issues[].severity、blocking、fingerprint | 保留原 level。区分错误、告警、复核、已豁免提示。blocking 取决于本次参数，policy 单独判定 |
+| changes、comparison、filtered | [Git 工作区比较、基线与例外](cli.md)，可选字段见 [JSON Schema](audit.schema.json) |
+
+根审计也会按每个子目录原来的生成范围复算其受管区。子目录发现漂移时，先用该目录作为 update 的根做预览。修改多个目录时逐一核实授权，根 update 仍只写根文档。
 
 默认只报告。加 `--check` 后，失效本地链接（含非 Markdown 路径）、循环导入、受管区或 CI 漂移、摘要异常返回 1。规则阻断优先返回 3。参数、读取或处理错误返回 2。加 `--strict` 后，复核类问题和已过期 `pg-rule` 规则也会导致非零退出（文档与扫描提示为 1，规则复核或过期为 3）。退出 0 仅说明本次静态条件通过。
 
@@ -36,6 +41,8 @@ JSON 版本 1 包含以下字段。
 示例：发现测试脚本只有输出语句或包含 `|| true` / `--passWithNoTests` 时，先记录配置位置和退出条件，核对 CI 是否另有真实测试步骤。未查清前只标记待复核，不能据此宣称整个项目没有测试。
 
 ## 审计清单
+
+按风险选择专项检查。跨模块改动看[依赖方向](architecture.md)，缺陷修复看[回归证据](testing.md)，发布和迁移看[兼容与回退](reliability.md)，提交历史和审批看[变更治理](change-management.md)。
 
 | 维度 | 要核实的事实 |
 | --- | --- |

@@ -4,12 +4,12 @@
 
 支持 Vue、React、Go、Java、Kotlin、Rust、C、C++、Python 及混合仓库。随附的命令行工具只需要 Python 3.10 或更高版本，使用标准库，扫描时不会执行项目脚本。支持按项目文档自动切换中英文受管模板（`--lang auto|zh|en`）。
 
-[Skill 入口](SKILL.md) · [各 Agent 安装与调用](references/adapters.md) · [冲突检查](references/conflicts.md) · [离线 HTML 手册](references/usage.html) · [设计依据与评估方法](references/practices.md)
+[Skill 入口](SKILL.md) · [各 Agent 安装与调用](references/adapters.md) · [冲突检查](references/conflicts.md) · [离线 HTML 手册](references/usage.html) · [CLI 与版本契约](references/cli.md) · [变更记录](CHANGELOG.md)
 
 ## 作用与职责边界
 
 - **本 Skill 负责**：生成和维护规范文档（`AGENTS.md`、`CONSTRAINTS.md` 与多宿主入口）及静态审计/冲突检查，让 Agent 明确规矩、跑对测试、不弱化既有断言；**不自动安装或修改 Git Hooks、CI 或依赖，不会在 `git commit` 时自动拦截**。
-- **完整提交闭环**：配合目标项目自身的 **Git Hooks + CI（接入 `govern.py audit/conflicts/update --check`）+ `CODEOWNERS`**，形成 **编码时 Agent 按索引自检 → 提交时本地拦格式/密钥/commit 规范 → PR 时 CI 强拦测试/安全/规范漂移与冲突** 的闭环。
+- **提交与合并**需按项目的[变更流程](references/change-management.md)核对提交范围和审批要求。发现 Hooks、CI 或 CODEOWNERS 后，还需确认检查实际运行、失败结果会阻断合并，必要路径要求所有者审批。远端设置没有证据时保留未知。
 
 ## 快速开始
 
@@ -39,6 +39,24 @@ $project-governance 扫描当前项目，检查代码规范、测试有效性、
 | `generate` | 预览或生成 AGENTS.md、CONSTRAINTS.md（支持 `--lang auto\|zh\|en`） |
 | `update` | 更新已有文档的自动维护区，保留区块外的手写内容 |
 | `adapt` | 为指定 Agent 复用已有入口或补齐缺失的引用文件 |
+| `commits` | 按指定消息文件或本地 Git 范围检查约定式提交标题，只报告数量和违规序号 |
+| `doctor` | 只读比较运行版本和指定安装目录的必需文件，识别缺件和副本差异 |
+
+### 审查一个变更
+
+以下示例在本仓库根运行。默认审计无需 Git。显式指定 Git 范围时使用本机 Git 和已有历史，避免在未核实基准的浅克隆中下结论。
+
+```sh
+python -X utf8 -B scripts/govern.py --version
+python -X utf8 -B scripts/govern.py doctor . --check
+python -X utf8 -B scripts/govern.py audit . --changed-only --json
+python -X utf8 -B scripts/govern.py audit . --base origin/main --check
+python -X utf8 -B scripts/govern.py commits . --base origin/main --check
+```
+
+`audit --base` 比较工作区内容，`commits --base` 查看已提交的非合并提交。提交范围为空时标题检查返回 1。使用 [CLI 说明](references/cli.md)中的 `--baseline` 对比历史报告，复核存量后可用 `--new-only --strict --check` 限制新增问题。手工确认的临时例外通过 `--exceptions` 指定负责人和到期日。
+
+按[门禁证据等级](references/quality-gates.md)分别查看声明、配置、执行和强制。静态证据最高 L2，L3/L4 需要显式传入可信的 `--evidence`。等级和执行结果分开，外部失败记录在检查模式下阻断。脚本不会自行访问平台、启动目标项目或改写基线。自动化可按 [audit JSON Schema](references/audit.schema.json) 读取结构化结果。
 
 ## 直接使用命令行
 
@@ -85,11 +103,12 @@ $project-governance 请从根目录分析我当前工作目录的规则加载顺
 
 ## 维护与回归测试
 
-在此仓库根目录执行以下命令，无需联网或安装第三方依赖。
+在此仓库根目录执行以下命令，无需联网或第三方 Python 包。增量测试在临时仓库使用 Git。CI 还单独运行固定版本的 Ruff。
 
 ```sh
 python -X utf8 -B -m unittest discover -s tests -v
+python -X utf8 -B tests/run_checks.py
 python -X utf8 -B scripts/govern.py audit . --scope . --check
 ```
 
-测试会创建临时项目，验证多语言识别、双语受管模板、写入范围、目录加载、frontmatter 与本地链接完整性、CI/配置漂移及冲突/到期规则处理。另有[九组 Agent 行为评估场景](references/practices.md)，用于验证真实会话。
+CI 测试入口会拒绝空测试集和跳过的用例。仓库专项测试还核对入口行数、引用、CLI 示例、版本和运行依赖。真实会话请按[设计与评估方法](references/practices.md)执行 G1–G17，再用[离线评分器](evals/README.md)评估脱敏记录。

@@ -2,9 +2,9 @@
 import hashlib
 import json
 import os
-from pathlib import Path, PurePosixPath
 import re
 import stat
+from pathlib import Path, PurePosixPath
 
 IGNORE = set("""
 .git .hg .svn .idea .vscode .venv venv env __pycache__ .pytest_cache .mypy_cache
@@ -46,6 +46,7 @@ EXTENSIONS = {
     ".vue": "Vue", ".jsx": "JSX", ".tsx": "JSX", ".java": "Java", ".kt": "Kotlin",
     ".rs": "Rust", ".c": "C", ".cc": "C++", ".cpp": "C++", ".cxx": "C++", ".hpp": "C++",
     ".go": "Go", ".py": "Python", ".ts": "TS", ".js": "JS",
+    ".mts": "TS", ".cts": "TS", ".mjs": "JS", ".cjs": "JS",
 }
 TEST = re.compile(
     r"(?:^|/)(?:__tests__|tests?|specs?|e2e|integration|src/test|src/it)/|"
@@ -380,7 +381,11 @@ def scan(root):
                 presets, digest = inspect_cmake_presets(root, rel, notes)
                 if presets:
                     modules[key]["presets"] = presets
-                if digest and "config_sha256" not in modules[key]:
+                if digest:
+                    # 单来源保留旧摘要，混合模块按配置来源合并，避免同名 preset 的变更被遮盖。
+                    if python_digest := modules[key].get("config_sha256"):
+                        sources = {"pyproject.toml": python_digest, "CMakePresets.json": digest}
+                        digest = hashlib.sha256(json.dumps(sources, sort_keys=True).encode()).hexdigest()
                     modules[key]["config_sha256"] = digest
         # 大写 .C 常按 C++ 翻译单元处理，通用 .h 不推断语言。
         lang = "C++" if path.suffix == ".C" else EXTENSIONS.get(path.suffix.lower())

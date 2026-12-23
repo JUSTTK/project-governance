@@ -4,14 +4,18 @@ import errno
 import hashlib
 import json
 import os
-from pathlib import Path
 import re
 import stat
 import sys
 import tempfile
+from pathlib import Path
 
-from context_audit import BUDGET, audit_data, directory, inspect_links
+import baseline
+import gates
+import history
+from context_audit import BUDGET, audit_data, directory, finding, inspect_links
 from inventory import INFO, linked, read, scan
+from release import VERSION, doctor
 from rules import inspect, report
 
 ROOT = "AGENTS.md"
@@ -47,12 +51,13 @@ def code(value):
     return "`" + clean + "`"
 
 
-def listing(items, limit=8, lang="zh"):
+def listing(items, limit=8, lang="zh", total=None):
     values = list(items)
     sep = "、" if lang == "zh" else ", "
     text = sep.join(map(code, values[:limit]))
-    if len(values) > limit:
-        text += f" 等 {len(values)} 项" if lang == "zh" else f" (+{len(values) - limit} more)"
+    count = len(values) if total is None else total
+    if count > limit:
+        text += f" 等 {count} 项" if lang == "zh" else f" (+{count - limit} more)"
     return text
 
 
@@ -192,7 +197,7 @@ def render(inv, target, lang="zh"):
                     line += "Python tools " + listing(mod["py_tools"], 8, lang=lang) + ". "
                 if mod.get("presets"):
                     line += "CMake presets " + listing(mod["presets"], 8, lang=lang) + ". "
-                line += ("Test samples " + listing(mod["tests"], 1, lang=lang)) if mod["tests"] else "No common test naming matched; verify."
+                line += ("Test samples " + listing(mod["tests"], 1, lang, mod["test_count"])) if mod["tests"] else "No common test naming matched; verify."
             lines.append(line)
             if not agent and "scripts_sha256" in mod:
                 lines.append("  <!-- scripts-sha256=" + mod["scripts_sha256"] + " -->")
@@ -242,7 +247,7 @@ def render(inv, target, lang="zh"):
                 line += "Python 工具节 " + listing(mod["py_tools"], 8, lang=lang) + "。"
             if mod.get("presets"):
                 line += "CMake preset " + listing(mod["presets"], 8, lang=lang) + "。"
-            line += ("测试样例 " + listing(mod["tests"], 1, lang=lang)) if mod["tests"] else "未匹配常见测试命名，需核实。"
+            line += ("测试样例 " + listing(mod["tests"], 1, lang, mod["test_count"])) if mod["tests"] else "未匹配常见测试命名，需核实。"
         lines.append(line)
         if not agent and "scripts_sha256" in mod:
             lines.append("  <!-- scripts-sha256=" + mod["scripts_sha256"] + " -->")
@@ -387,6 +392,27 @@ def plan(args, root, inv, lang="zh"):
 
 def audit(data):
     print("# 项目治理初筛\n\n仅静态检查，未运行项目脚本。未匹配表示待核实。\n")
+    print("- 工具版本", VERSION)
+    print("\n## 门禁证据\n")
+    for gate in data["gates"]:
+        origin = "外部记录" if gate["external"] else "静态线索"
+        enforcement = {True: "强制", False: "非强制", None: "强制状态未知"}[gate["enforced"]]
+        print("-", gate["id"], f"L{gate['level']}", origin, gate["result"] or "执行未知", enforcement,
+              listing(gate["sources"]))
+        for note in gate.get("ci_review", []):
+            print("  - 复核", code(note["id"]), code(f"{note['source']}:{note['line']}"))
+    if "changes" in data:
+        delta = data["changes"]
+        print("\n## 变更范围\n")
+        print("- 基准", code(delta["base_commit"]), "未完整比较", delta["skipped"])
+        for rel, status in delta["files"].items():
+            print("-", status, code(rel))
+    if "comparison" in data:
+        counts = data["comparison"]
+        print(f"- 问题对照　新增 {counts['new']}，已有 {counts['existing']}，本次未见 {counts['absent']}")
+    if "unmatched_exceptions" in data:
+        print("- 未匹配例外", data["unmatched_exceptions"])
+    print("\n## 项目线索\n")
     print("- 流水线　" + (listing(data["ci"]) or "未识别"))
     print("- 质量工具　" + (listing(data["configs"]) or "未识别独立配置"))
     print("- 规则与文档　" + (listing(data["policy"]["documents"]) or "未识别"))
@@ -432,8 +458,10 @@ def audit(data):
     print("\n## 需确认\n")
     for item in data["issues"]:
         loc = item["source"] + (f":{item['line']}" if item["line"] else "")
-        label = "错误" if item["level"] == "error" else "复核"
-        print("-", label, code(item["id"]), code(loc), code(item["message"]))
+        label = {"error": "错误", "warning": "告警", "review": "复核", "info": "提示"}[item["severity"]]
+        print("-", label, item.get("state", ""), code(item["id"]), code(loc), code(item["message"]))
+        if "exception" in item:
+            print("  - 已豁免", code(item["exception"]["owner"]), item["exception"]["expires"])
         if item.get("cycle"):
             print("  -", " → ".join(map(code, item["cycle"])))
     if not data["issues"]:
@@ -441,9 +469,10 @@ def audit(data):
     report(data["policy"])
 
 
-def main():
+def build_parser():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("mode", choices=["scan", "audit", "generate", "update", "adapt", "conflicts"])
+    parser.add_argument("--version", action="version", version="project-governance " + VERSION)
+    parser.add_argument("mode", choices=["scan", "audit", "generate", "update", "adapt", "conflicts", "doctor", "commits"])
     parser.add_argument("root", type=Path)
     flags = parser.add_mutually_exclusive_group()
     flags.add_argument("--write", action="store_true", help="应用与预览相同的文档计划")
@@ -454,10 +483,67 @@ def main():
     parser.add_argument("--targets", help="逗号分隔，可选 " + ",".join(ADAPTERS))
     parser.add_argument("--candidate", type=Path, help="只读比较拟新增的 Markdown 片段")
     parser.add_argument("--target", help="候选拟加入的仓库相对规范路径，默认 AGENTS.md")
-    parser.add_argument("--json", action="store_true", help="audit 或 conflicts 输出完整 JSON")
+    parser.add_argument("--json", action="store_true", help="audit、conflicts、doctor 或 commits 输出 JSON")
+    parser.add_argument("--evidence", type=Path, help="audit 补充外部执行与强制证据 JSON")
+    parser.add_argument("--base", help="audit 比较本地 Git 基准到工作区，commits 检查基准到 HEAD")
+    parser.add_argument("--changed-only", action="store_true", help="audit 聚焦改动模块，默认基准 HEAD，保留阻断项")
+    parser.add_argument("--baseline", type=Path, help="audit 对照上一次未过滤的审计 JSON")
+    parser.add_argument("--new-only", action="store_true", help="对已记录的普通复核项放行，要求 --baseline --strict --check")
+    parser.add_argument("--exceptions", type=Path, help="audit 加载经审核的限期复核豁免 JSON")
+    parser.add_argument("--message-file", type=Path, help="commits 单条提交消息文件，仅读取标题做检查")
     parser.add_argument("--scope", help="audit 估算 Codex 项目指令的相对工作目录，不缩小全仓检查范围")
     parser.add_argument("--budget", type=int, help="audit 使用的 Codex 项目指令字节预算，默认 32768")
     parser.add_argument("--strict", action="store_true", help="将待复核差异、过期规则和未匹配候选行也列为阻断")
+    return parser
+
+
+def run_audit(args, root, inv, policy, blocked):
+    scope = directory(root, args.scope or ".")
+    data = audit_data(root, inv, scope, args.budget or BUDGET, extract, render, review_points, commands, policy=policy)
+    data.update(tool_version=VERSION, policy=policy)
+    evidence = baseline.load_json(args.evidence) if args.evidence else None
+    data["gates"] = gates.assess(root, inv, policy, evidence)
+    for gate in data["gates"]:
+        if gate["result"] == "failed":
+            data["issues"].append(finding("gate.failed", ".", f"外部记录中 {gate['id']} 未通过。", level="error"))
+    if args.base is not None or args.changed_only:
+        data["changes"] = history.changes(root, args.base if args.base is not None else "HEAD", data["issues"])
+    prior = baseline.load_json(args.baseline) if args.baseline else None
+    waivers = baseline.load_json(args.exceptions) if args.exceptions else None
+    baseline.annotate(data, prior, waivers)
+    for issue in data["issues"]:
+        known = args.new_only and issue["state"] == "existing" and issue["id"] in baseline.WAIVABLE
+        issue["blocking"] = issue["level"] == "error" or (args.strict and "exception" not in issue and not known)
+    status = 3 if blocked else int(any(item["blocking"] for item in data["issues"]))
+    data["check_exit_code"] = status
+    if args.changed_only:
+        baseline.filter_changed(data)
+    if args.json:
+        print(json.dumps(data, ensure_ascii=False, indent=2))
+    else:
+        audit(data)
+    return status if args.check else 0
+
+
+def diagnostics(args, root, parser):
+    if args.mode == "doctor":
+        data = doctor(root)
+    else:
+        if (args.base is not None) == (args.message_file is not None):
+            parser.error("commits 必须选择 --base 或 --message-file 其中一项")
+        data = history.commits(root, args.base, read(args.message_file) if args.message_file else None)
+    data.update(schema_version=1, tool_version=VERSION)
+    if args.json:
+        print(json.dumps(data, ensure_ascii=False, indent=2))
+    else:
+        print("project-governance", VERSION)
+        for key, value in data.items():
+            print("-", key, value)
+    return data["check_exit_code"] if args.check else 0
+
+
+def main():
+    parser = build_parser()
     args = parser.parse_args()
     root = args.root.resolve(strict=True)
     if not root.is_dir():
@@ -476,14 +562,26 @@ def main():
         parser.error("--scope 和 --budget 仅用于 audit")
     if args.budget is not None and args.budget <= 0:
         parser.error("--budget 必须是正整数")
-    if args.mode not in ("audit", "conflicts") and args.json:
-        parser.error("--json 仅用于 audit 或 conflicts")
+    if args.mode not in ("audit", "conflicts", "commits", "doctor") and args.json:
+        parser.error("--json 仅用于 audit、conflicts、commits 或 doctor")
+    if args.mode != "audit" and (args.evidence or args.baseline or args.changed_only or args.exceptions):
+        parser.error("--evidence、--baseline、--changed-only、--exceptions 仅用于 audit")
+    if args.new_only and not (args.mode == "audit" and args.baseline and args.strict and args.check):
+        parser.error("--new-only 需要 audit --baseline --strict --check")
+    if args.mode not in ("audit", "commits") and args.base is not None:
+        parser.error("--base 仅用于 audit 或 commits")
+    if args.mode != "commits" and args.message_file:
+        parser.error("--message-file 仅用于 commits")
     if args.mode != "conflicts" and (args.candidate or args.target):
         parser.error("--candidate、--target 仅用于 conflicts")
     if args.mode == "conflicts" and args.write:
         parser.error("conflicts 仅读取和比较规范")
     if args.strict and not (args.check or args.write):
         parser.error("--strict 需要 --check 或 --write")
+    if args.mode in ("commits", "doctor"):
+        if args.strict or args.write:
+            parser.error("commits、doctor 只读，不支持 --strict 或 --write")
+        return diagnostics(args, root, parser)
     candidate = None
     if args.target and not args.candidate:
         parser.error("--target 需要 --candidate")
@@ -497,6 +595,7 @@ def main():
             parser.error("候选片段为空")
         candidate = (path.as_posix(), body)
     inv = scan(root)
+    inv.update(tool_version=VERSION, schema_version=1)
     if args.mode != "scan":
         changes = []
         if not args.json and inv["notes"] and args.mode != "audit":
@@ -505,23 +604,11 @@ def main():
             lang = detect_lang(root, inv) if args.lang == "auto" else args.lang
             changes = plan(args, root, inv, lang)
         result = inspect(root, inv, changes, candidate)
+        result.update(tool_version=VERSION, schema_version=1)
         blocked = result["counts"]["conflict"] or (args.strict and (
             result["counts"]["review"] or result["unmatched_candidate_lines"] or result.get("expired")))
         if args.mode == "audit":
-            scope = directory(root, args.scope or ".")
-            data = audit_data(
-                root, inv, scope, args.budget or BUDGET,
-                extract, render, review_points, commands, policy=result,
-            )
-            data["policy"] = result
-            failed = any(item["level"] == "error" or args.strict for item in data["issues"])
-            status = 3 if blocked else int(failed)
-            data["check_exit_code"] = status
-            if args.json:
-                print(json.dumps(data, ensure_ascii=False, indent=2))
-            else:
-                audit(data)
-            return status if args.check else 0
+            return run_audit(args, root, inv, result, blocked)
         report(result, args.json)
         if args.mode == "adapt" and changes:
             overlay = {name: new.decode("utf-8-sig") for name, _, new in changes}

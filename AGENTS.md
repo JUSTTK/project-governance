@@ -10,16 +10,18 @@
 - **测试与验证入口**：
   - 单用例快速验证：`python -X utf8 -B -m unittest tests.test_govern.Cases.<test_name> -v`
   - 全量回归测试：`python -X utf8 -B -m unittest discover -s tests -v`
+  - CI 验收：`python -X utf8 -B tests/run_checks.py` 拒绝空集和跳过项。增量测试依赖 Git，只在临时仓库构造历史。
   - 自身治理自检：`python -X utf8 -B scripts/govern.py audit . --scope . --check`
 - **提交与变更规范**：遵循约定式提交（Conventional Commits）；修改规则抽取或扫描逻辑须同步补充最小回归样例与 [references/usage.html](references/usage.html) 说明。
 - 使用 `unittest` 作为测试框架，详见质量约束 [CONSTRAINTS.md](CONSTRAINTS.md) 与设计依据 [references/practices.md](references/practices.md)。
 
 
-<!-- project-governance:start sha256=cac5bbb0c54f657bdc800d74d680ce7817faae808e728eda1308291fc58cbf11 -->
+<!-- project-governance:start sha256=eb5188c0cb4257ce1a67709b432b7dcccf87b7d4ba021c7d3b0c524ac44dd421 -->
 ## 项目工作入口
 
 修改前先读目标目录及祖先目录的适用规则。跨模块改动先核对依赖方向与公开接口。
 相关约定见 `CONSTRAINTS.md`。
+变更审批与钩子见 `.github/CODEOWNERS`、`.github/pull_request_template.md`。
 
 - `.` · Python — `pyproject.toml`
 <!-- project-governance:end -->

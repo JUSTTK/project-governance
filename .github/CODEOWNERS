@@ -1,0 +1,11 @@
+# Repository owner. Require code owner reviews in the target branch rules when appropriate.
+/.github/ @JUSTTK
+/AGENTS.md @JUSTTK
+/CONSTRAINTS.md @JUSTTK
+/SKILL.md @JUSTTK
+/agents/ @JUSTTK
+/scripts/ @JUSTTK
+/references/ @JUSTTK
+/tests/ @JUSTTK
+/evals/ @JUSTTK
+/pyproject.toml @JUSTTK

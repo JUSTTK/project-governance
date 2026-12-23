@@ -1,11 +1,11 @@
 """对比可定位的项目约定。只输出归一化的证据，不转录整行仓库内容。"""
+import json
+import re
 from collections import Counter, defaultdict
 from dataclasses import asdict, dataclass
 from datetime import date
 from itertools import combinations
-import json
 from pathlib import PurePosixPath as Path
-import re
 
 from inventory import LOCKS, PY_LOCKS, read
 
@@ -23,9 +23,27 @@ PY_TYPERS = r"(?<![a-z0-9_-])(basedpyright|pyright|mypy)(?![a-z0-9_-])"
 NEG = r"禁止|禁用|不使用|不允许|不能|不得|不引入|不要|严禁|不采用|must not|do not|don't|never|forbid(?:den)?|ban(?:ned)?"
 USE = r"使用|采用|引入|启用|选用|安装|依赖|统一用|改用|use|install|require|enable|adopt|prefer"
 SOFT = re.compile(
+    r"并非|不是不|不能不|不得不|不禁止|没有禁止|"
+    r"\b(?:not (?:forbidden|prohibited|banned|disallowed)|(?:not|never) (?:not|forbid|ban|reject|disallow|prohibit))\b|"
     r"建议|推荐|尽量|可以|宜使用|优先|默认|例外|除非|除外|(?<!不)允许|可选|如果|情况下|仅在|当.+时|时[，,]|"
     r"例如|示例|历史|旧版|曾经|迁移|考虑|避免|可能|无需|不必|不要求|不强制|不推荐|"
     r"\b(?:if|when|except|unless|may|should|prefer|recommended?|example|legacy|optional|could|can)\b|[?？]"
+)
+SIGN_SUBJECT = re.compile(
+    r"(?P<unsigned>未(?:经)?签名的?提交|无签名的?提交|\bunsigned commits?\b)|"
+    r"签名的?提交|提交(?:必须|需要|无需|不必|可选|禁止|不得|不要求|不强制)?签名|"
+    r"\b(?:signed commits?|commit signing|sign (?:all |every |your )?commits?|commits? (?:must|should) (?:not )?be signed)\b"
+)
+SIGN_OPTIONAL = re.compile(
+    r"不强制|不要求|无需|不必|可选|\b(?:optional|not (?:required|mandatory)|(?:do not|don't|does not) require)\b"
+)
+SIGN_BAN = re.compile(
+    r"(?:必须)?(?:禁止|禁用|不允许|不能|不得|不使用|不要|严禁|拒绝)(?:使用|开启|启用)?|"
+    r"\b(?:must not|do not|don't|never|forbid(?:den)?|ban(?:ned)?|(?:must )?reject(?:ed)?|"
+    r"prohibit(?:ed)?|not allowed|disallow(?:ed)?)(?: use| enable| allow)?\b"
+)
+SIGN_REQUIRE = re.compile(
+    r"必须|要求|需要|开启|强制|使用|启用|\b(?:must|require[ds]?|enforce[ds]?|mandatory|use|enable|should)\b"
 )
 ROOT_GITHUB_DOCS = {
     ".github/copilot-instructions.md",
@@ -62,9 +80,7 @@ def parse_meta(raw_meta, source, line):
     owner = None
     if not raw_meta:
         return expires, owner
-    for token in re.split(r"[;,]\s*|\s+", raw_meta.strip()):
-        if not token:
-            continue
+    for token in re.split(r"\s*[;,]\s*|\s+", raw_meta.strip()):
         match = META_PAIR.fullmatch(token)
         if not match:
             raise ValueError(f"{source}:{line} pg-rule 元数据格式错误，仅支持 expires=YYYY-MM-DD 与 owner=@team")
@@ -82,6 +98,33 @@ def parse_meta(raw_meta, source, line):
                 raise ValueError(f"{source}:{line} pg-rule owner 格式错误")
             owner = val
     return expires, owner
+
+
+def signing_rule(text):
+    """先区分签名与未签名，再解析约束。非强制与禁止签名含义不同。"""
+    subject = SIGN_SUBJECT.search(text)
+    if not subject:
+        return None
+    remaining, optional = SIGN_OPTIONAL.subn(" ", text)
+    positive, bans = SIGN_BAN.subn(" ", remaining)
+    banned = bool(bans)
+    required = bool(SIGN_REQUIRE.search(positive))
+    if not (banned or required or optional):
+        return None
+    unsigned = bool(subject["unsigned"])
+    # 复杂否定或多个对象不宜直接阻断。可选词本身不代表条件或建议。
+    uncertain = (
+        optional + bans + required > 1 or (optional and unsigned)
+        or SIGN_SUBJECT.search(text, subject.end())
+        or "不是" in text
+    )
+    if optional:
+        value = "optional"
+    elif banned:
+        value = "required" if unsigned else "forbidden"
+    else:
+        value = "forbidden" if unsigned else "required"
+    return value, bool(uncertain or SOFT.search(remaining))
 
 
 def match_single_tool(text, pattern, role_hint, weak):
@@ -104,7 +147,8 @@ def recognize(text):
     text = text.lower().replace("`", "").replace("**", "").strip()
     if not text or len(text) > 1200:
         return
-    weak = bool(SOFT.search(text) or re.search(r"\b[\w.-]+/[\w.-]+/|仅限|对于|模块中", text))
+    scoped = bool(re.search(r"\b[\w.-]+/[\w.-]+/|仅限|对于|模块中", text))
+    weak = bool(SOFT.search(text) or scoped)
 
     # 1. JS/TS 包管理器
     managers = re.findall(TOOLS, text)
@@ -151,10 +195,8 @@ def recognize(text):
             yield "commit-style", "!conventional" if neg else "conventional", weak
 
     # 8. 提交签名规范 (GPG / SSH Commit Signing)
-    if re.search(r"(?:gpg|ssh)?\s*签名提交|提交(?:必须|需要)?签名|signed commits?|commit signing", text):
-        neg = re.search(NEG, text)
-        if neg or re.search(USE + r"|必须|开启|强制|require|enforce|mandatory|required", text):
-            yield "commit-signing", "optional" if neg else "required", weak
+    if matched := signing_rule(text):
+        yield "commit-signing", matched[0], matched[1] or scoped
 
     # 9. PR 合并策略 (Squash / Rebase / Merge)
     if re.search(r"合并策略|合并方式|合并\s*pr|merge strategy|pr merge|pull request", text):
@@ -241,14 +283,16 @@ def parse(rel, body, draft, unknown):
                 yield Rule("package-manager", cmd[2], source, n, str(Path(scope) / cmd[1]), draft=draft, evidence=True)
                 continue
         seen = set()
-        soft = bool(SOFT.search(line.lower()[:2000]))
+        head = line.lower()[:2000]
+        soft = bool(SOFT.search(head))
         for part in re.split(
             r"[。；;！]|(?<=\w)\.(?=\s)|[，,](?=\s*(?:禁止|不得|必须|使用|采用|不要|不使用|must|use|do not|never))",
             line,
         ):
             for key, value, weak in recognize(part):
                 if (key, value) not in seen:
-                    yield Rule(key, value, source, n, scope, weak or soft, draft)
+                    contextual = bool(SOFT.search(SIGN_OPTIONAL.sub(" ", head))) if key == "commit-signing" else soft
+                    yield Rule(key, value, source, n, scope, weak or contextual, draft)
                     seen.add((key, value))
         if draft and not seen:
             unknown.append(n)

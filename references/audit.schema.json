@@ -1,0 +1,61 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "project-governance audit v1",
+  "type": "object",
+  "required": ["schema_version", "tool_version", "static_only", "context", "modules", "ci", "governance", "gates", "issues", "policy", "check_exit_code"],
+  "properties": {
+    "schema_version": {"const": 1},
+    "tool_version": {"type": "string", "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+$"},
+    "static_only": {"const": true},
+    "context": {"type": "object", "required": ["scope", "selected", "shadowed", "bytes", "budget", "project_only"]},
+    "modules": {"type": "object", "additionalProperties": {"type": "object", "required": ["stacks", "tests", "test_count", "evidence"]}},
+    "ci": {"$ref": "#/$defs/paths"},
+    "governance": {"type": "object"},
+    "check_exit_code": {"enum": [0, 1, 3]},
+    "policy": {"type": "object", "required": ["documents", "rules", "counts", "findings", "expired", "unmatched_candidate_lines", "notes"]},
+    "filtered": {"type": "boolean"},
+    "changes": {
+      "type": "object", "required": ["base_commit", "files", "skipped"],
+      "properties": {
+        "base_commit": {"type": "string", "pattern": "^[a-f0-9]{40}([a-f0-9]{24})?$"},
+        "files": {"type": "object", "additionalProperties": {"enum": ["added", "modified", "deleted", "unverified"]}},
+        "skipped": {"type": "integer", "minimum": 0}
+      }
+    },
+    "comparison": {"type": "object", "required": ["new", "existing", "absent"]},
+    "gates": {
+      "type": "array",
+      "items": {
+        "type": "object", "required": ["id", "level", "sources", "ci_sources", "external", "result", "enforced"],
+        "properties": {
+          "id": {"type": "string"},
+          "level": {"enum": [0, 1, 2, 3, 4]},
+          "sources": {"$ref": "#/$defs/paths"},
+          "ci_sources": {"$ref": "#/$defs/paths"},
+          "external": {"type": "boolean"},
+          "result": {"enum": [null, "passed", "failed"]},
+          "enforced": {"type": ["boolean", "null"]}
+        }
+      }
+    },
+    "issues": {
+      "type": "array",
+      "items": {
+        "type": "object", "required": ["id", "source", "line", "message", "level", "severity", "blocking", "fingerprint"],
+        "properties": {
+          "id": {"type": "string"},
+          "source": {"type": "string"},
+          "line": {"type": "integer", "minimum": 0},
+          "message": {"type": "string"},
+          "level": {"enum": ["error", "review"]},
+          "severity": {"enum": ["error", "warning", "review", "info"]},
+          "blocking": {"type": "boolean"},
+          "fingerprint": {"type": "string", "pattern": "^[a-f0-9]{64}$"},
+          "state": {"enum": ["new", "existing"]},
+          "exception": {"type": "object", "required": ["owner", "expires"]}
+        }
+      }
+    }
+  },
+  "$defs": {"paths": {"type": "array", "items": {"type": "string"}}}
+}

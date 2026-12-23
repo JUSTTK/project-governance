@@ -1,6 +1,6 @@
 [project]
 name = "project-governance"
-version = "0.2.0"
+version = "1.0.0"
 description = "Repository standards extraction, quality governance audit, conflict checks, and multi-agent rule adaptation."
 readme = "README.md"
 requires-python = ">=3.10"
