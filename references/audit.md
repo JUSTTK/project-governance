@@ -10,7 +10,7 @@ python -X utf8 -B "<skill>/scripts/govern.py" audit . --scope . --json --check
 
 `--scope` 只改变 Codex 项目指令估算的起始工作目录，仍检查整个扫描根。传入实际相对目录，例如 `src`。报告中的 `context.selected` 按根到子目录列出候选，`shadowed` 列出被同级非空 `AGENTS.override.md` 遮盖的基础文件。按文件实际字节和累加，默认 32768，可用 `--budget` 调整。用户级配置、自定义文件名、全局指令和实际截断需另行核实。详见[Codex 指令发现规则](https://developers.openai.com/codex/guides/agents-md/)。
 
-JSON 版本 1 包含以下字段。
+JSON 版本 2（保留全部 v1 字段，指纹稳定不受行号与 `--lang` 切换影响）包含以下字段。
 
 | 字段 | 含义与复查 |
 | --- | --- |

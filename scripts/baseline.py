@@ -3,24 +3,27 @@ import hashlib
 import json
 import re
 from datetime import date
-from pathlib import PurePosixPath
+from pathlib import Path, PurePosixPath
+from typing import Any
 
 from context_audit import finding
 from inventory import read
+from messages import text
 from rules import OWNER_RE
 
+SCHEMA_VERSION = 2
 WAIVABLE = {"context.bloat", "context.multi_entry", "guardrail.review", "test.unknown", "ci.unknown",
             "context.budget", "native.frontmatter", "ref.unverified"}
 
 
-def unique_object(pairs):
+def unique_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
     obj = dict(pairs)
     if len(obj) != len(pairs):
         raise ValueError
     return obj
 
 
-def load_json(path):
+def load_json(path: Path) -> dict[str, Any]:
     try:
         result = json.loads(read(path), object_pairs_hook=unique_object)
         if isinstance(result, dict):
@@ -30,24 +33,26 @@ def load_json(path):
     raise ValueError("无法读取审计输入，请提供格式正确、键唯一的小型 UTF-8 JSON 对象")
 
 
-def validate_fingerprint(value):
+def validate_fingerprint(value: Any) -> str:
     if not isinstance(value, str) or not re.fullmatch("[0-9a-f]{64}", value):
         raise ValueError("缺少有效的问题指纹")
     return value
 
 
-def previous(data):
-    if type(data.get("schema_version")) is not int or data["schema_version"] != 1 or not isinstance(data.get("issues"), list) or data.get("filtered"):
-        raise ValueError("--baseline 需要未过滤的 v1 审计报告")
+def previous(data: dict[str, Any]) -> set[str]:
+    if (type(data.get("schema_version")) is not int or data["schema_version"] != SCHEMA_VERSION
+            or not isinstance(data.get("issues"), list) or data.get("filtered")):
+        raise ValueError("--baseline 需要未过滤的 v2 审计报告；旧版报告请先在当前版本重新生成")
     if any(not isinstance(item, dict) for item in data["issues"]):
         raise ValueError("基线问题格式错误")
     return {validate_fingerprint(item.get("fingerprint")) for item in data["issues"]}
 
 
-def exceptions(data, today):
-    if type(data.get("schema_version")) is not int or data["schema_version"] != 1 or not isinstance(data.get("exceptions"), list):
-        raise ValueError("--exceptions 需要 v1 例外清单")
-    parsed = {}
+def exceptions(data: dict[str, Any], today: date) -> dict[str, tuple[bool, dict[str, Any]]]:
+    if (type(data.get("schema_version")) is not int or data["schema_version"] != SCHEMA_VERSION
+            or not isinstance(data.get("exceptions"), list)):
+        raise ValueError("--exceptions 需要 v2 例外清单")
+    parsed: dict[str, tuple[bool, dict[str, Any]]] = {}
     for item in data["exceptions"]:
         if not isinstance(item, dict) or set(item) != {"fingerprint", "owner", "expires", "reason"}:
             raise ValueError("每条例外需且仅需 fingerprint、owner、expires 和 reason")
@@ -65,21 +70,38 @@ def exceptions(data, today):
     return parsed
 
 
-def fingerprint(issue):
-    values = [issue[k] for k in ("id", "source", "line", "level", "message")]
+def fingerprint(issue: dict[str, Any]) -> str:
+    """只基于稳定标识与语义键生成指纹，不受行号偏移或文案/语言调整影响。"""
+    values = [issue["id"], issue["source"], issue["level"], issue.get("_key", "")]
     return hashlib.sha256(json.dumps(values, ensure_ascii=True).encode()).hexdigest()
 
 
-def annotate(report, baseline=None, waivers=None, today=None):
+def gate_failure(gate_id: str, lang: str = "zh") -> dict[str, Any]:
+    return finding("gate.failed", ".", text(lang, "gate.failed", gate=gate_id), level="error", key=gate_id)
+
+
+def annotate(
+    report: dict[str, Any],
+    baseline: dict[str, Any] | None = None,
+    waivers: dict[str, Any] | None = None,
+    today: date | None = None,
+    lang: str = "zh",
+) -> None:
     known = previous(baseline) if baseline is not None else set()
     approved = exceptions(waivers, today or date.today()) if waivers is not None else {}
-    issues = report["issues"]
+    issues: list[dict[str, Any]] = report["issues"]
     for expired, entry in approved.values():
         if expired:
-            issues.append(finding("exception.expired", ".", f"例外 {entry['fingerprint'][:12]} 已到期，请复核。"))
-    current = set()
+            issues.append(finding(
+                "exception.expired",
+                ".",
+                text(lang, "exception.expired", fingerprint=entry["fingerprint"][:12]),
+                key=entry["fingerprint"],
+            ))
+    current: set[str] = set()
     for item in issues:
         key = item["fingerprint"] = fingerprint(item)
+        item.pop("_key", None)
         current.add(key)
         item["severity"] = ("error" if item["level"] == "error" else
                             "warning" if item["id"].startswith(("change.", "policy.", "exception.")) else "review")
@@ -99,10 +121,10 @@ def annotate(report, baseline=None, waivers=None, today=None):
         report["unmatched_exceptions"] = len(approved.keys() - current)
 
 
-def filter_changed(report):
+def filter_changed(report: dict[str, Any]) -> None:
     """仅过滤展示。保留全局发现、冲突、硬错误和所有会阻断检查的问题。"""
     paths = set(report["changes"]["files"])
-    affected = set()
+    affected: set[str] = set()
     for rel in paths:
         for ancestor in PurePosixPath(rel).parents:
             if str(ancestor) in report["modules"]:

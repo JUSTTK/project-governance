@@ -80,19 +80,38 @@ class Incremental(unittest.TestCase):
         issue = self.audit()["issues"][0]
         entry = {"fingerprint": issue["fingerprint"], "owner": "@maintainer", "expires": "2099-01-01",
                  "reason": "PRIVATE_MARKER"}
-        path = self.put("waive.json", {"schema_version": 1, "exceptions": [entry]})
+        path = self.put("waive.json", {"schema_version": 2, "exceptions": [entry]})
         args = ("--strict", "--exceptions", path)
         data = self.audit(*args)
         self.assertEqual(data["issues"][0]["severity"], "info")
         self.assertFalse(data["issues"][0]["blocking"])
-        self.put(path, {"schema_version": 1, "exceptions": [dict(entry, expires="2001-01-01")]})
+        self.put(path, {"schema_version": 2, "exceptions": [dict(entry, expires="2001-01-01")]})
         self.assertIn("exception.expired", {i["id"] for i in self.audit(*args, expected=1)["issues"]})
-        self.put(path, {"schema_version": 1, "exceptions": [entry, entry]})
+        self.put(path, {"schema_version": 2, "exceptions": [entry, entry]})
+        self.audit(*args, expected=2)
+        self.put(path, {"schema_version": 1, "exceptions": [entry]})
         self.audit(*args, expected=2)
         self.put("AGENTS.md", "[bad](missing.md)")
         issue = next(i for i in self.audit(expected=1)["issues"] if i["id"] == "ref.missing")
-        self.put(path, {"schema_version": 1, "exceptions": [dict(entry, fingerprint=issue["fingerprint"])]})
+        self.put(path, {"schema_version": 2, "exceptions": [dict(entry, fingerprint=issue["fingerprint"])]})
         self.audit(*args, expected=2)
+
+    def test_stable_fingerprint_across_line_shifts_and_lang(self):
+        self.put("GEMINI.md", "@../../outside.md\n@.git/private.md\n")
+        first = self.audit()
+        self.assertEqual(first["schema_version"], 2)
+        refs1 = [i for i in first["issues"] if i["id"] == "ref.unverified"]
+        self.assertEqual(len(refs1), 2)
+        self.assertNotEqual(refs1[0]["fingerprint"], refs1[1]["fingerprint"])
+        self.assertNotIn("outside", json.dumps(first))
+        self.put("GEMINI.md", "\n\n# Header\n\n@../../outside.md\n@.git/private.md\n")
+        shifted = self.audit("--lang", "en")
+        refs2 = [i for i in shifted["issues"] if i["id"] == "ref.unverified"]
+        self.assertEqual([i["fingerprint"] for i in refs1], [i["fingerprint"] for i in refs2])
+        self.assertEqual([i["line"] for i in refs2], [5, 6])
+        prior = self.put("prior.json", first)
+        self.audit("--baseline", prior, "--new-only", "--strict", "--lang", "en")
+        self.audit("--baseline", self.put("old_v1.json", dict(first, schema_version=1)), expected=2)
 
     def test_evidence_and_schema(self):
         path = self.put("records.json", {"schema_version": 1, "gates": {"tests": {"result": "failed", "enforced": True}}})
@@ -185,3 +204,19 @@ class Incremental(unittest.TestCase):
         self.assertIn("SKILL.md", result["different"])
         self.assertIn("scripts/govern.py", result["missing"])
         self.assertFalse(result["same_location"])
+
+    def test_git_error_diagnostics_redacted(self):
+        cases = (
+            (subprocess.CalledProcessError(128, ["git"], stderr=b"fatal: detected dubious ownership in PRIVATE_MARKER"),
+             "safe.directory"),
+            (subprocess.CalledProcessError(128, ["git"], stderr=b"fatal: not a git repository PRIVATE_MARKER"),
+             "Git 仓库"),
+            (subprocess.CalledProcessError(128, ["git"], stderr=b"fatal: ambiguous argument PRIVATE_MARKER: unknown revision"),
+             "基准引用"),
+            (subprocess.TimeoutExpired(["git"], 30), "超时"),
+        )
+        for exc, expected in cases:
+            with self.subTest(expected=expected):
+                msg = history._git_error(exc)
+                self.assertIn(expected, msg)
+                self.assertNotIn("PRIVATE_MARKER", msg)

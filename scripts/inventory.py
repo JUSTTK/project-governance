@@ -1,10 +1,15 @@
 """只读仓库证据采集。只读取必要的清单，不导入项目代码。"""
 import hashlib
+import importlib
 import json
 import os
 import re
 import stat
+import sys
 from pathlib import Path, PurePosixPath
+from typing import Any
+
+_tomllib: Any = importlib.import_module("tomllib") if sys.version_info >= (3, 11) else None
 
 IGNORE = set("""
 .git .hg .svn .idea .vscode .venv venv env __pycache__ .pytest_cache .mypy_cache
@@ -48,13 +53,23 @@ EXTENSIONS = {
     ".go": "Go", ".py": "Python", ".ts": "TS", ".js": "JS",
     ".mts": "TS", ".cts": "TS", ".mjs": "JS", ".cjs": "JS",
 }
-TEST = re.compile(
-    r"(?:^|/)(?:__tests__|tests?|specs?|e2e|integration|src/test|src/it)/|"
+TEST_DIR = re.compile(r"(?:^|/)(?:__tests__|tests?|specs?|e2e|integration|src/test|src/it)/")
+TEST_HELPER_DIR = re.compile(
+    r"(?:^|/)(?:fixtures?|helpers?|mocks?|stubs?|fakes?|factories|support|utils?|testdata|__fixtures__|__mocks__)/",
+    re.I,
+)
+TEST_HELPER_STEM = re.compile(
+    r"^(?:__init__|conftest|run_checks|run_tests|setup|setup_tests|setuptests|helpers?|utils?|mocks?|fixtures?|index|types|mod)$"
+    r"|\.(?:setup|helper|mock|fixture)$",
+    re.I,
+)
+TEST_NAME = re.compile(
     r"(?:^|/)test_[^/]+\.(?:py|c|C|cc|cpp|cxx|rs)$|"
     r"(?:(?:_test|_spec|_unittest)\.(?:go|py|c|C|cc|cpp|cxx|rs)|"
     r"(?:Tests?|IT|Spec|TestCase)\.(?:java|kt)|"
     r"\.(?:spec|test|e2e|cy)\.(?:[cm]?[jt]sx?|vue))$",
 )
+TEST = re.compile(TEST_DIR.pattern + "|" + TEST_NAME.pattern)
 PY_TOOL_SECTIONS = {
     "pytest", "ruff", "mypy", "pyright", "basedpyright", "coverage", "flake8",
     "black", "isort", "bandit", "importlinter", "pdm", "poetry", "uv", "hatch", "tox",
@@ -83,13 +98,27 @@ CONFIG_PATTERN = re.compile(
 MAX_BYTES = 1_000_000
 
 
-def linked(path):
+def is_test_file(rel: str) -> bool:
+    """识别常见测试文件，排除测试目录下的辅助模块、运行器和夹具目录。"""
+    if TEST_NAME.search(rel):
+        return True
+    if not TEST_DIR.search(rel) or TEST_HELPER_DIR.search(rel):
+        return False
+    path = PurePosixPath(rel)
+    suffix = path.suffix.lower()
+    # Python 与 Go 的测试发现严格依赖文件名，目录内其余文件通常是辅助脚本。
+    if suffix in {".py", ".go"} or path.name.lower().endswith(".d.ts"):
+        return False
+    return not TEST_HELPER_STEM.search(path.stem)
+
+
+def linked(path: Path) -> bool:
     """跳过符号链接及 Windows 目录联接点。"""
     info = path.lstat()
     return stat.S_ISLNK(info.st_mode) or bool(getattr(info, "st_file_attributes", 0) & 1024)
 
 
-def read(path):
+def read(path: Path) -> str:
     """拒绝设备、管道、链接及异常大的文件。"""
     if linked(path) or not path.is_file() or path.stat().st_size > MAX_BYTES:
         raise ValueError(f"无法安全读取 {path.name}")
@@ -99,10 +128,10 @@ def read(path):
     return data.decode("utf-8-sig")
 
 
-def paths(root, notes):
+def paths(root: Path, notes: list[str]) -> set[str]:
     """不跨入嵌套仓库或依赖目录。记录可能影响结论的盲点。"""
-    files = set()
-    errors = []
+    files: set[str] = set()
+    errors: list[OSError] = []
     for folder, dirs, names in os.walk(root, onerror=errors.append):
         parent = Path(folder)
         if parent != root and (".git" in dirs or ".git" in names):
@@ -127,7 +156,7 @@ def paths(root, notes):
     return files
 
 
-def package(root, rel, notes):
+def package(root: Path, rel: str, notes: list[str]) -> dict[str, Any]:
     try:
         obj = json.loads(read(root / rel))
         if not isinstance(obj, dict):
@@ -138,11 +167,11 @@ def package(root, rel, notes):
         return {}
 
 
-def is_check_script(name):
+def is_check_script(name: str) -> bool:
     return bool(CHECK_SCRIPT.match(name)) and not bool(SKIP_SCRIPT_TOKEN.search(name))
 
 
-def manager(where, files, packages):
+def manager(where: PurePosixPath, files: set[str], packages: dict[str, dict[str, Any]]) -> tuple[str | None, str | None]:
     """优先使用最近的 packageManager 或唯一锁文件。"""
     for base in (where, *where.parents):
         declared = packages.get(str(base), {}).get("packageManager")
@@ -155,7 +184,7 @@ def manager(where, files, packages):
     return None, None
 
 
-def py_manager(where, files):
+def py_manager(where: PurePosixPath, files: set[str]) -> tuple[str | None, str | None]:
     """从最近目录的 Python 锁文件推断依赖管理工具。"""
     for base in (where, *where.parents):
         tools = {pm: str(base / key) for key, pm in PY_LOCKS.items() if str(base / key) in files}
@@ -164,22 +193,57 @@ def py_manager(where, files):
     return None, None
 
 
-def inspect_pyproject(root, rel, notes):
-    """按跨版本一致的纯标准库规则提取已知 Python 质量/测试工具节名及摘要（兼容 Python 3.10+）。"""
-    try:
-        raw = read(root / rel).replace("\r\n", "\n").replace("\r", "\n")
-    except (OSError, ValueError):
-        notes.append(f"无法读取 {rel}，未提取 Python 工具节")
-        return [], None
-    sections = {}
-    active = None
-    multiline = None
+def _advance_toml_multiline(line: str, state: str | None) -> str | None:
+    """按 TOML 字符串与注释词法更新多行字符串状态，避免单行嵌套引号误触发。"""
+    i, n = 0, len(line)
+    while i < n:
+        if state is not None:
+            if state == '"""' and line[i] == "\\":
+                i += 2
+                continue
+            if line.startswith(state, i):
+                state = None
+                i += 3
+                continue
+            i += 1
+            continue
+        ch = line[i]
+        if ch == "#":
+            break
+        if line.startswith('"""', i):
+            state = '"""'
+            i += 3
+        elif line.startswith("'''", i):
+            state = "'''"
+            i += 3
+        elif ch == '"':
+            i += 1
+            while i < n:
+                if line[i] == "\\":
+                    i += 2
+                elif line[i] == '"':
+                    i += 1
+                    break
+                else:
+                    i += 1
+        elif ch == "'":
+            end = line.find("'", i + 1)
+            i = n if end == -1 else end + 1
+        else:
+            i += 1
+    return state
+
+
+def _scan_pyproject_sections(raw: str) -> dict[str, list[str]]:
+    """跨 Python 版本一致地提取已知 `[tool.*]` 节及点分键文本，供摘要计算使用。"""
+    sections: dict[str, list[str]] = {}
+    active: str | None = None
+    multiline: str | None = None
     for line in raw.splitlines():
-        if multiline:
-            if multiline in line:
-                multiline = None
+        if multiline is not None:
             if active:
                 sections[active].append(line)
+            multiline = _advance_toml_multiline(line, multiline)
             continue
         stripped = line.strip()
         if not stripped or stripped.startswith("#"):
@@ -195,18 +259,41 @@ def inspect_pyproject(root, rel, notes):
             continue
         if active:
             sections[active].append(stripped)
-        for quote in ('"""', "'''"):
-            if line.count(quote) % 2 == 1:
-                multiline = quote
-                break
-    found = sorted(sections)
+        else:
+            dotted = re.match(r'^tool\.([A-Za-z0-9_-]+)(?:\.[A-Za-z0-9_.-]+)?\s*=', stripped)
+            if dotted and dotted[1] in PY_TOOL_SECTIONS:
+                sections.setdefault(dotted[1], []).append(stripped)
+        multiline = _advance_toml_multiline(line, None)
+    return sections
+
+
+def inspect_pyproject(root: Path, rel: str, notes: list[str]) -> tuple[list[str], str | None]:
+    """Python 3.11+ 借 tomllib 校准确认工具节，摘要与 Python 3.10 保持一致。"""
+    try:
+        raw = read(root / rel).replace("\r\n", "\n").replace("\r", "\n")
+    except (OSError, ValueError):
+        notes.append(f"无法读取 {rel}，未提取 Python 工具节")
+        return [], None
+    sections = _scan_pyproject_sections(raw)
+    if _tomllib is not None:
+        try:
+            parsed = _tomllib.loads(raw)
+        except ValueError:
+            notes.append(f"无法解析 {rel}，未提取 Python 工具节")
+            return [], None
+        tool_table = parsed.get("tool")
+        found = sorted(k for k in tool_table if k in PY_TOOL_SECTIONS) if isinstance(tool_table, dict) else []
+    else:
+        found = sorted(sections)
     if not found:
         return [], None
-    payload = json.dumps({k: sections[k] for k in found}, sort_keys=True, ensure_ascii=False).encode()
+    raw_digest = hashlib.sha256(raw.encode()).hexdigest()
+    digest_map = {k: sections.get(k, [raw_digest]) for k in found}
+    payload = json.dumps(digest_map, sort_keys=True, ensure_ascii=False).encode()
     return found, hashlib.sha256(payload).hexdigest()
 
 
-def inspect_cmake_presets(root, rel, notes):
+def inspect_cmake_presets(root: Path, rel: str, notes: list[str]) -> tuple[list[str], str | None]:
     """仅提取 CMake preset 名称列表及摘要，不回显路径或环境变量值。"""
     try:
         data = json.loads(read(root / rel))
@@ -215,7 +302,7 @@ def inspect_cmake_presets(root, rel, notes):
     except (OSError, ValueError, RecursionError):
         notes.append(f"无法解析 {rel}，未提取 CMake preset")
         return [], None
-    names = []
+    names: list[str] = []
     for section in ("configurePresets", "testPresets"):
         items = data.get(section)
         if isinstance(items, list):
@@ -229,10 +316,10 @@ def inspect_cmake_presets(root, rel, notes):
     return unique[:8], hashlib.sha256(payload).hexdigest()
 
 
-def digest_files(root, rels, notes, label):
+def digest_files(root: Path, rels: list[str], notes: list[str], label: str) -> str | None:
     if not rels:
         return None
-    parts = {}
+    parts: dict[str, str] = {}
     for rel in sorted(rels):
         try:
             normalized = read(root / rel).replace("\r\n", "\n").replace("\r", "\n")
@@ -244,11 +331,11 @@ def digest_files(root, rels, notes, label):
     return hashlib.sha256(json.dumps(parts, sort_keys=True).encode()).hexdigest()
 
 
-def module_record():
+def module_record() -> dict[str, Any]:
     return {"evidence": [], "stacks": [], "scripts": [], "manager": None, "tests": [], "sources": {}}
 
 
-def native_rules(root, files, notes):
+def native_rules(root: Path, files: set[str], notes: list[str]) -> list[str]:
     """只索引厂商规则文件名，不遍历个人设置、凭据或 Skill 安装目录。"""
     result = sorted(p for p in files if p.startswith(".github/instructions/")
                     and p.endswith(".instructions.md"))
@@ -267,9 +354,9 @@ def native_rules(root, files, notes):
     return sorted(result)
 
 
-def agent_guardrails(root):
+def agent_guardrails(root: Path) -> list[str]:
     """仅检测项目级 Agent 确定性护栏/MCP 配置文件是否存在，不读取也不回显内容。"""
-    found = []
+    found: list[str] = []
     for rel in AGENT_GUARDRAIL_PATHS:
         path = root
         ok = True
@@ -283,8 +370,14 @@ def agent_guardrails(root):
     return sorted(found)
 
 
-def collect_governance(root, files):
-    ownership, templates, hooks, commit, security, env_examples, adrs = [], [], [], [], [], [], []
+def collect_governance(root: Path, files: set[str]) -> dict[str, list[str]]:
+    ownership: list[str] = []
+    templates: list[str] = []
+    hooks: list[str] = []
+    commit: list[str] = []
+    security: list[str] = []
+    env_examples: list[str] = []
+    adrs: list[str] = []
     for rel in sorted(files):
         p = PurePosixPath(rel)
         name = p.name
@@ -328,10 +421,11 @@ def collect_governance(root, files):
     }
 
 
-def scan(root):
-    notes = []
-    files = paths(root, notes)
-    modules, packages = {}, {}
+def scan(root: Path, files: set[str] | None = None, notes: list[str] | None = None) -> dict[str, Any]:
+    notes = [] if notes is None else notes
+    files = paths(root, notes) if files is None else files
+    modules: dict[str, dict[str, Any]] = {}
+    packages: dict[str, dict[str, Any]] = {}
     for rel in sorted(files):
         path = PurePosixPath(rel)
         if path.name not in MARKERS:
@@ -341,7 +435,7 @@ def scan(root):
         mod["evidence"].append(rel)
         if path.name == "package.json":
             pkg = packages[key] = package(root, rel, notes)
-            deps = set()
+            deps: set[str] = set()
             for field in ("dependencies", "devDependencies", "peerDependencies", "optionalDependencies"):
                 if isinstance(pkg.get(field), dict):
                     deps.update(pkg[field])
@@ -355,7 +449,6 @@ def scan(root):
                     if isinstance(v, str) and v.strip() and is_check_script(k)
                 )
                 if mod["scripts"]:
-                    # 只输出选定脚本的联合摘要，用于发现同名命令的行为变化。
                     values = {name: scripts[name] for name in mod["scripts"]}
                     payload = json.dumps(values, sort_keys=True).encode()
                     mod["scripts_sha256"] = hashlib.sha256(payload).hexdigest()
@@ -382,16 +475,13 @@ def scan(root):
                 if presets:
                     modules[key]["presets"] = presets
                 if digest:
-                    # 单来源保留旧摘要，混合模块按配置来源合并，避免同名 preset 的变更被遮盖。
                     if python_digest := modules[key].get("config_sha256"):
                         sources = {"pyproject.toml": python_digest, "CMakePresets.json": digest}
                         digest = hashlib.sha256(json.dumps(sources, sort_keys=True).encode()).hexdigest()
                     modules[key]["config_sha256"] = digest
-        # 大写 .C 常按 C++ 翻译单元处理，通用 .h 不推断语言。
         lang = "C++" if path.suffix == ".C" else EXTENSIONS.get(path.suffix.lower())
         if not lang:
             continue
-        # 仅原生源码启用 Makefile 分组，避免普通工作区的任务入口切断 JS 包归属。
         makefile = None
         for parent in path.parents:
             key = str(parent)
@@ -404,7 +494,7 @@ def scan(root):
         mod = modules.setdefault(key, module_record())
         if makefile and not mod["evidence"]:
             mod["evidence"].append(makefile)
-        if TEST.search(rel):
+        if is_test_file(rel):
             mod["tests"].append(rel)
         mod["sources"].setdefault(lang, rel)
     for key, mod in modules.items():
@@ -433,7 +523,7 @@ def scan(root):
     ci_sha256 = digest_files(root, ci, notes, "CI")
     configs = sorted(f for f in files if CONFIG_PATTERN.fullmatch(PurePosixPath(f).name))
     governance = collect_governance(root, files)
-    result = {
+    result: dict[str, Any] = {
         "modules": dict(sorted(modules.items())),
         "docs": docs,
         "ci": ci,

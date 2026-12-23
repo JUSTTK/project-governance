@@ -6,6 +6,7 @@ import unittest
 from datetime import date
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from unittest import mock
 
 if __package__:
     from .skill_modules import SCRIPTS, inventory, rules
@@ -135,3 +136,45 @@ class InventoryTests(unittest.TestCase):
         check("update", "--check")
         tool(100)
         check("update", "--check", expected=1)
+
+    def test_pyproject_multiline_and_cross_version_digest(self):
+        body = (
+            '[project]\n'
+            'name = "demo"\n'
+            'description = """\n'
+            '[tool.mypy]\n'
+            'fake = true\n'
+            '"""\n'
+            '[tool.ruff]\n'
+            'ignore = [\'\"""\'] # [tool.bandit]\n'
+            'line-length = 100\n'
+            'tool.pytest.ini_options.testpaths = ["tests"]\n'
+        )
+        (self.root / "pyproject.toml").write_text(body, encoding="utf-8")
+        notes_py311 = []
+        tools_py311, digest_py311 = inventory.inspect_pyproject(self.root, "pyproject.toml", notes_py311)
+        self.assertEqual(tools_py311, ["ruff"])
+        self.assertEqual(notes_py311, [])
+        # 单行里嵌套三引号不应吞掉后续节
+        (self.root / "pyproject.toml").write_text(
+            '[project]\nname = "demo"\ndesc = """\n[tool.mypy]\n"""\n'
+            '[tool.ruff]\nignore = [\'\"""\']\n[tool.pytest.ini_options]\naddopts = "-q"\n',
+            encoding="utf-8",
+        )
+        t_with, d_with = inventory.inspect_pyproject(self.root, "pyproject.toml", [])
+        with mock.patch.object(inventory, "_tomllib", None):
+            t_fallback, d_fallback = inventory.inspect_pyproject(self.root, "pyproject.toml", [])
+        self.assertEqual(t_with, ["pytest", "ruff"])
+        self.assertEqual(t_fallback, ["pytest", "ruff"])
+        self.assertEqual(d_with, d_fallback)
+
+    def test_test_file_excludes_helpers_and_fixtures(self):
+        for non_test in ("tests/run_checks.py", "tests/skill_modules.py", "tests/conftest.py",
+                         "tests/__init__.py", "tests/fixtures/data.ts", "tests/helpers/mock.go",
+                         "tests/setup.ts", "tests/types.d.ts"):
+            with self.subTest(non_test=non_test):
+                self.assertFalse(inventory.is_test_file(non_test))
+        for actual_test in ("tests/test_worker.py", "tests/smoke.rs", "tests/admin.test.ts",
+                            "src/it/java/AppIT.java", "x_test.go", "tests/codec_unittest.cc"):
+            with self.subTest(actual_test=actual_test):
+                self.assertTrue(inventory.is_test_file(actual_test))

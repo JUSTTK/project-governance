@@ -129,6 +129,52 @@ jobs:
         self.assertIsNone(data["ownership"]["enforced"])
         self.assertEqual(data["ownership"]["sources"], [])
 
+    def test_multi_ci_platforms(self):
+        self.file(".gitlab-ci.yml", """stages: [test]
+unit:
+  allow_failure: true
+  script:
+    - pytest tests/
+    - ruff check .
+""")
+        self.file(".circleci/config.yml", """jobs:
+  build:
+    steps:
+      - run:
+          name: typecheck
+          command: mypy scripts
+""")
+        self.file("azure-pipelines.yml", """steps:
+  - script: npm run security
+    continueOnError: true
+""")
+        self.file("bitbucket-pipelines.yml", """pipelines:
+  default:
+    - step:
+        script:
+          - lint-imports
+""")
+        self.file("Jenkinsfile", """pipeline {
+  stages {
+    stage('Commit') {
+      steps {
+        sh 'npx commitlint --from HEAD~1'
+      }
+    }
+  }
+}
+""")
+        data = self.assess()
+        self.assertEqual(data["tests"]["ci_sources"], [".gitlab-ci.yml"])
+        self.assertEqual(data["lint"]["ci_sources"], [".gitlab-ci.yml"])
+        self.assertEqual(data["types"]["ci_sources"], [".circleci/config.yml"])
+        self.assertEqual(data["security"]["ci_sources"], ["azure-pipelines.yml"])
+        self.assertEqual(data["architecture"]["ci_sources"], ["bitbucket-pipelines.yml"])
+        self.assertEqual(data["commit"]["ci_sources"], ["Jenkinsfile"])
+        reviews = {(item["source"], item["id"]) for item in data["security"]["ci_review"]}
+        self.assertIn((".gitlab-ci.yml", "ci.failure_ignored"), reviews)
+        self.assertIn(("azure-pipelines.yml", "ci.failure_ignored"), reviews)
+
     def test_invalid_evidence_redacted(self):
         for record in ({"result": "MUST_NOT_DISCLOSE"}, {"result": []}, {"enforced": True},
                        {"result": "passed", "logs": "MUST_NOT_DISCLOSE"}, {"result": "failed", "enforced": 1}):

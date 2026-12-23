@@ -28,7 +28,7 @@
 
 `configs` 包括文件名、工具节、候选脚本所在清单。仅存在测试样例、发布配置或安全联系方式不足以证明配置了对应检查。没有配置线索时仍要看 `modules`、`governance` 和 `issues`。
 
-`ci_sources` 只匹配 GitHub Actions 常见直接 `run` 命令及缩进块。脚本不解析完整 YAML、表达式、别名、包装脚本或远端工作流。其他平台、带空格的工作流文件名及复杂命令请人工确认。CI 的触发分支、执行条件、命令退出码和合并阻断都要另行复核。
+`ci_sources` 静态识别六类常见流水线中的直接命令调用：GitHub Actions（`.github/workflows/*.yml|yaml` 的 `run`）、GitLab CI（`.gitlab-ci.yml` 的 `script`/`before_script`/`after_script`）、CircleCI（`.circleci/config.yml` 的 `run`/`command`）、Azure Pipelines（`azure-pipelines.yml` 的 `script`/`bash`/`pwsh`/`powershell`）、Bitbucket Pipelines（`bitbucket-pipelines.yml` 的 `script`）及 `Jenkinsfile`（`sh`/`bat` 单行与三引号块）。同时检查 GitHub `continue-on-error: true`、GitLab `allow_failure: true` 与 Azure `continueOnError: true`。脚本不解析完整 YAML/Groovy、表达式、锚点别名、包装脚本或远端工作流。其他平台、带空格的工作流文件名及复杂命令请人工确认。CI 的触发分支、执行条件、命令退出码和合并阻断都要另行复核。
 
 `security.ci_review`（即 id 为 security 的结果中的数组）提供复核提示。每个文件每类最多列第一处的 `source` 和 `line`，不回显原文。这些提示自身不改变退出码。
 

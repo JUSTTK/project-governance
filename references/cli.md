@@ -39,22 +39,24 @@ python -X utf8 -B "<skill>/scripts/govern.py" audit . --changed-only --strict --
 python -X utf8 -B "<skill>/scripts/govern.py" audit . --baseline prior.json --json
 python -X utf8 -B "<skill>/scripts/govern.py" audit . --baseline prior.json --new-only --strict --check
 python -X utf8 -B "<skill>/scripts/govern.py" audit . --exceptions exceptions.json --strict --check
+python -X utf8 -B "<skill>/scripts/govern.py" audit . --lang en --check
 ```
 
-仅使用经审查、与本次范围和预算一致的完整 v1 报告作为基线。需要保存时由调用方显式留存 `audit --json` 输出，CLI 不更新基线。拒绝经过过滤的报告。对照依据是 issues 中的类别、路径、行号、级别和固定诊断消息指纹。相同指纹合并统计。comparison.absent 只表示本次未见，报告范围或工具升级也会影响差异。政策冲突和门禁等级需另外查看 policy、gates。
+仅使用经审查、与本次范围和预算一致的完整 v2 报告作为基线。需要保存时由调用方显式留存 `audit --json` 输出，CLI 不更新基线。拒绝经过过滤的报告或旧版 v1 报告。对照依据是 issues 中的类别（`id`）、路径（`source`）、级别（`level`）与稳定语义键指纹，不受行号偏移或报告语言（`--lang auto|zh|en`）切换影响。相同指纹合并统计。comparison.absent 只表示本次未见，报告范围或工具升级也会影响差异。政策冲突和门禁等级需另外查看 policy、gates。
 
 默认对照只标 new 和 existing。只有显式 `--new-only --strict --check` 才允许已有普通复核提示通过。可放行类别限定为 context.bloat、context.multi_entry、context.budget、guardrail.review、native.frontmatter、test.unknown、ci.unknown 和 ref.unverified。审批基线时核对实际配置，指纹不含原文，不能证明原配置未变。硬错误、规则复核或冲突、到期项、扫描不完整、新增风险和外部失败均不可借此放行。
 
-例外文件使用如下格式。将占位指纹换成审计中具体问题的 64 位 fingerprint。每个指纹仅出现一次，仅限以上普通复核类别。到期当天仍有效，次日按本地日期提示过期。未匹配项只计数，理由不写入报告。不要在清单中放入日志或密钥。
+例外文件使用如下格式（`schema_version: 2`）。将占位指纹换成审计中具体问题的 64 位 fingerprint。每个指纹仅出现一次，仅限以上普通复核类别。到期当天仍有效，次日按本地日期提示过期。未匹配项只计数，理由不写入报告。不要在清单中放入日志或密钥。
 
 ```json
-{"schema_version":1,"exceptions":[{"fingerprint":"<fingerprint>","owner":"@team","expires":"2030-01-31","reason":"迁移跟踪单 GOV-42"}]}
+{"schema_version":2,"exceptions":[{"fingerprint":"<fingerprint>","owner":"@team","expires":"2030-01-31","reason":"迁移跟踪单 GOV-42"}]}
 ```
 
 基线、例外和[外部门禁证据](quality-gates.md)需为 UTF-8 JSON 对象，最大 1 MB，拒绝重复键。应从受保护版本或可信流水线取得，避免直接采纳同一 PR 提供的放行决定。
 
 ## 输出与升级
 
-- 版本 1 的 [audit JSON Schema](audit.schema.json) 允许增加字段。消费端按 schema_version 选择解析器，忽略未知字段，避免解析中文文案。tool_version 表示运行工具版本。旧版没有指纹的报告要重新生成，继续兼容原来的六个命令。
+- 版本 2 的 [audit JSON Schema](audit.schema.json) 保留全部 v1 字段并允许新增字段，同时将 `issues[].fingerprint` 升级为不受行号与报告语言影响的稳定指纹。消费端按 schema_version 选择解析器，忽略未知字段，避免解析展示文案。`audit` 与 `conflicts` 支持 `--lang auto|zh|en` 切换报告语言（默认 `zh`）。tool_version 表示运行工具版本。旧版 v1 基线与例外清单需在当前版本重新生成。
+- 调用本地 Git 时隔离全局配置（`GIT_CONFIG_GLOBAL`），若在容器或跨用户环境中触发目录属主校验（`safe.directory`），CLI 会给出明确诊断而不回显原始错误流。
 - 退出码 0 表示命令正常完成，默认报告模式仍可能含风险。检查模式下 1 表示存在差异或检查失败，2 表示输入、读取或处理错误，3 表示规则阻断并优先于 1。处理错误写到标准错误流，不保证提供 JSON。
-- 升级后先预览 update。单来源摘要算法保持兼容，混合配置、测试扩展名和目录索引可能导致预期漂移。按目录核对后再授权写入，回退时一并恢复对应版本的受管文档，避免手工改摘要。
+- 升级后先预览 update。单来源摘要算法保持兼容，混合配置、测试扩展名、排除测试辅助脚本和目录索引可能导致预期漂移。按目录核对后再授权写入，回退时一并恢复对应版本的受管文档，避免手工改摘要。

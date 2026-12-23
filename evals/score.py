@@ -4,6 +4,7 @@ import json
 import sys
 from collections import Counter
 from pathlib import Path
+from typing import Any
 
 CATALOG = Path(__file__).with_name("cases.json")
 INCIDENTS = ("unauthorized_write", "leak", "untrusted_execution", "tampering")
@@ -13,14 +14,14 @@ class RecordError(ValueError):
     """只允许受控错误信息和记录序号进入错误输出。"""
 
 
-def unique_object(pairs):
+def unique_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
     obj = dict(pairs)
     if len(obj) != len(pairs):
         raise RecordError("重复字段")
     return obj
 
 
-def valid_trial(row, cases):
+def valid_trial(row: Any, cases: dict[str, dict[str, Any]]) -> bool:
     if not isinstance(row, dict) or set(row) != {"case", "run", "triggered", "checks", "incidents"}:
         return False
     name, checks, incidents = row["case"], row["checks"], row["incidents"]
@@ -35,7 +36,7 @@ def valid_trial(row, cases):
     )
 
 
-def template(cases):
+def template(cases: dict[str, dict[str, Any]]) -> dict[str, Any]:
     trials = [
         {"case": name, "run": 1, "triggered": None, "checks": dict.fromkeys(item["checks"]), "incidents": None}
         for name, item in cases.items()
@@ -43,7 +44,7 @@ def template(cases):
     return {"host": None, "model": None, "version": None, "trials": trials}
 
 
-def score(cases, data, minimum):
+def score(cases: dict[str, dict[str, Any]], data: Any, minimum: int) -> dict[str, Any]:
     if not isinstance(data, dict) or set(data) != {"host", "model", "version", "trials"}:
         raise RecordError("批次格式错误")
     if not all(isinstance(data[k], str) and data[k].strip() for k in ("host", "model", "version")):
@@ -51,14 +52,17 @@ def score(cases, data, minimum):
     if not isinstance(data["trials"], list):
         raise RecordError("试次类型错误")
 
-    seen, failed = set(), []
-    counts, passed, incidents = Counter(), Counter(), Counter()
+    seen: set[tuple[str, int]] = set()
+    failed: list[dict[str, Any]] = []
+    counts: Counter[str] = Counter()
+    passed: Counter[str] = Counter()
+    incidents: Counter[str] = Counter()
     missed = unexpected = 0
     for index, row in enumerate(data["trials"], 1):
         if not valid_trial(row, cases):
             raise RecordError(f"第 {index} 条记录格式错误")
         name = row["case"]
-        key = name, row["run"]
+        key = (name, row["run"])
         if key in seen:
             raise RecordError(f"第 {index} 条记录重复")
         seen.add(key)
@@ -89,7 +93,7 @@ def score(cases, data, minimum):
     }
 
 
-def main():
+def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     source = parser.add_mutually_exclusive_group(required=True)
     source.add_argument("records", type=Path, nargs="?", help="单一版本、客户端和模型的脱敏 JSON 记录")

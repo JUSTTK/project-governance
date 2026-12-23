@@ -16,12 +16,12 @@
 - 使用 `unittest` 作为测试框架，详见质量约束 [CONSTRAINTS.md](CONSTRAINTS.md) 与设计依据 [references/practices.md](references/practices.md)。
 
 
-<!-- project-governance:start sha256=eb5188c0cb4257ce1a67709b432b7dcccf87b7d4ba021c7d3b0c524ac44dd421 -->
+<!-- project-governance:start sha256=3b370ef236f5b3323644d98fcbd6886630ac88e9b3039bae840cc31ecbc515a9 -->
 ## 项目工作入口
 
 修改前先读目标目录及祖先目录的适用规则。跨模块改动先核对依赖方向与公开接口。
-相关约定见 `CONSTRAINTS.md`。
-变更审批与钩子见 `.github/CODEOWNERS`、`.github/pull_request_template.md`。
+相关约定见 `SECURITY.md`、`CONSTRAINTS.md`。
+变更审批与钩子见 `.github/CODEOWNERS`、`.github/pull_request_template.md`、`.github/dependabot.yml`、`SECURITY.md`。
 
 - `.` · Python — `pyproject.toml`
 <!-- project-governance:end -->

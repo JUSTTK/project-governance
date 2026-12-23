@@ -1,7 +1,9 @@
 """将仓库静态线索与调用者显式提供的运行、审批记录分开。"""
 
 import re
-from pathlib import PurePosixPath
+from collections.abc import Iterator
+from pathlib import Path, PurePosixPath
+from typing import Any
 
 from inventory import linked, read
 
@@ -39,9 +41,18 @@ COMMANDS = {
     "security": r"gitleaks|bandit|semgrep|pip-audit|cargo audit|govulncheck",
     "commit": r"commitlint",
 }
+YAML_SCRIPT_KEYS = {
+    "github": ("run",),
+    "circleci": ("run", "command"),
+    "azure": ("script", "bash", "pwsh", "powershell"),
+}
+YAML_LIST_KEYS = {
+    "gitlab": ("script", "before_script", "after_script"),
+    "bitbucket": ("script",),
+}
 
 
-def _records(evidence):
+def _records(evidence: dict[str, Any] | None) -> dict[str, dict[str, Any]]:
     """仅接收固定枚举，拒绝附加的原始日志、说明或传入的自评等级。"""
     if evidence is None:
         return {}
@@ -59,14 +70,14 @@ def _records(evidence):
     return records
 
 
-def _task(name):
+def _task(name: str) -> str | None:
     for key, pattern in TASKS.items():
         if re.fullmatch(rf"(?:[\w.-]+:)?(?:{pattern})(?:[:_-][\w.:-]+)?", name, re.I):
             return key
     return None
 
 
-def _configured(inv):
+def _configured(inv: dict[str, Any]) -> Iterator[tuple[str, str]]:
     for rel in inv["configs"]:
         for key, starts in CONFIGS.items():
             if PurePosixPath(rel).name.startswith(starts):
@@ -77,8 +88,8 @@ def _configured(inv):
             if tool in PY_TOOLS:
                 yield PY_TOOLS[tool], str(base / "pyproject.toml")
         for task in mod["scripts"]:
-            if key := _task(task):
-                yield key, str(base / "package.json")
+            if gate := _task(task):
+                yield gate, str(base / "package.json")
     gov = inv["governance"]
     for rel in gov["ownership"]:
         if rel in ("CODEOWNERS", ".github/CODEOWNERS", "docs/CODEOWNERS") or PurePosixPath(rel).name == "OWNERS":
@@ -90,9 +101,9 @@ def _configured(inv):
             yield "security", rel
 
 
-def _command(text):
+def _command(text: str) -> str | None:
     """只看直接调用，避免把注释、步骤标题和 echo 的参数当作执行命令。"""
-    command = re.sub(r"^(?:npx |uv run |\./)", "", text)
+    command = re.sub(r"^(?:npx |uv run |\./)", "", text.strip())
     python = re.match(r"^(?:python(?:3(?:\.\d+)?)?|py)(?:\s+(?:-X\s+utf8|-B))*\s+", command)
     if python:
         script = command[python.end():].removeprefix("./")
@@ -112,9 +123,16 @@ def _command(text):
     return None
 
 
-def _workflow_lines(body):
-    """标记 GitHub Actions 中简单 run 的单行命令和缩进块，不解释模板。"""
-    block = None
+def _unquote_yaml(value: str) -> str:
+    if len(value) >= 2 and value[0] == value[-1] and value[0] in ("'", '"'):
+        return value[1:-1].strip()
+    return value
+
+
+def _yaml_lines(body: str, scalar_keys: tuple[str, ...] = (), list_keys: tuple[str, ...] = ()) -> Iterator[tuple[int, str, bool]]:
+    """提取常见 YAML 流水线的命令与配置行，不解释模板、锚点或完整 YAML。"""
+    block: int | None = None
+    list_indent: int | None = None
     for number, raw in enumerate(body.splitlines(), 1):
         line = raw.strip()
         if not line or line.startswith("#"):
@@ -125,63 +143,150 @@ def _workflow_lines(body):
                 yield number, line, True
                 continue
             block = None
-        field = re.sub(r"^-\s+", "", line)
-        if field.startswith("run:"):
-            value = field[4:].strip()
-            if re.fullmatch(r"[|>][-+]?(?:\s+#.*)?", value):
-                block = indent + len(line) - len(field)
+        if list_indent is not None:
+            if indent > list_indent or (indent == list_indent and line.startswith("- ")):
+                if line.startswith("- "):
+                    item = line[2:].strip()
+                    if re.fullmatch(r"[|>][-+]?(?:\s+#.*)?", item):
+                        block = indent
+                    else:
+                        yield number, _unquote_yaml(item), True
+                    continue
             else:
-                yield number, value, True
-        else:
+                list_indent = None
+        field = re.sub(r"^-\s+", "", line)
+        matched = False
+        for key in scalar_keys:
+            if field.startswith(key + ":"):
+                value = field[len(key) + 1:].strip()
+                if re.fullmatch(r"[|>][-+]?(?:\s+#.*)?", value):
+                    block = indent + len(line) - len(field)
+                elif value:
+                    yield number, _unquote_yaml(value), True
+                matched = True
+                break
+        if matched:
+            continue
+        for key in list_keys:
+            if field.startswith(key + ":"):
+                value = field[len(key) + 1:].strip()
+                if value:
+                    yield number, _unquote_yaml(value), True
+                else:
+                    list_indent = indent + len(line) - len(field)
+                matched = True
+                break
+        if not matched:
             yield number, field, False
 
 
-def _risk(text, command):
+def _jenkins_lines(body: str) -> Iterator[tuple[int, str, bool]]:
+    """提取 Jenkinsfile 中常见 sh/bat 单行与三引号块命令，不执行 Groovy。"""
+    quote: str | None = None
+    for number, raw in enumerate(body.splitlines(), 1):
+        line = raw.strip()
+        if not line or line.startswith("//"):
+            continue
+        if quote is not None:
+            if quote in line:
+                before = line.split(quote, 1)[0].strip()
+                if before:
+                    yield number, before, True
+                quote = None
+            else:
+                yield number, line, True
+            continue
+        multi = re.match(r"""^(?:sh|bat)\s*(?:\(\s*script\s*:\s*)?('''|\"\"\")(.*)$""", line)
+        if multi:
+            delim, rest = multi[1], multi[2]
+            if delim in rest:
+                inner = rest.split(delim, 1)[0].strip()
+                if inner:
+                    yield number, inner, True
+            else:
+                quote = delim
+                if rest.strip():
+                    yield number, rest.strip(), True
+            continue
+        single = re.match(r"""^(?:sh|bat)\s*(?:\(\s*script\s*:\s*)?(['"])([^'"]+)\1""", line)
+        if single:
+            yield number, single[2].strip(), True
+
+
+def _risk(text: str, command: bool, kind: str) -> str | None:
     if command:
         if re.search(r"\|\|\s*(?:true|exit\s+0)\b|--passWithNoTests\b", text):
             return "ci.failure_ignored"
         return None
-    if match := re.match(r"""uses:\s*["']?[\w.-]+/[\w./-]+@([^\s"'#]+)""", text):
-        if not re.fullmatch("[0-9a-fA-F]{40}", match[1]):
-            return "ci.action_tag"
-    if re.match(r"permissions:\s*write-all\b", text):
-        return "ci.write_all"
-    if re.match(r"(?:on:\s*\[?\s*)?pull_request_target\b", text):
-        return "ci.pull_request_target"
-    if re.match(r"continue-on-error:\s*true\b", text):
+    if kind == "github":
+        if match := re.match(r"""uses:\s*["']?[\w.-]+/[\w./-]+@([^\s"'#]+)""", text):
+            if not re.fullmatch("[0-9a-fA-F]{40}", match[1]):
+                return "ci.action_tag"
+        if re.match(r"permissions:\s*write-all\b", text):
+            return "ci.write_all"
+        if re.match(r"(?:on:\s*\[?\s*)?pull_request_target\b", text):
+            return "ci.pull_request_target"
+        if re.match(r"continue-on-error:\s*true\b", text):
+            return "ci.failure_ignored"
+    elif kind == "gitlab" and re.match(r"allow_failure:\s*true\b", text):
+        return "ci.failure_ignored"
+    elif kind == "azure" and re.match(r"continueOnError:\s*true\b", text):
         return "ci.failure_ignored"
     return None
 
 
-def _ci(root, inv):
-    paths = {key: set() for key in GATES}
-    review = []
+def _ci_kind(rel: str) -> str | None:
+    if re.fullmatch(r"\.github/workflows/[\w.-]+\.ya?ml", rel) and not rel.split("/")[-1].startswith(".env"):
+        return "github"
+    return {
+        ".gitlab-ci.yml": "gitlab",
+        ".circleci/config.yml": "circleci",
+        "azure-pipelines.yml": "azure",
+        "bitbucket-pipelines.yml": "bitbucket",
+        "Jenkinsfile": "jenkins",
+    }.get(rel)
+
+
+def _safe_read_ci(root: Path, rel: str) -> str:
+    path = root
+    for part in PurePosixPath(rel).parts[:-1]:
+        path /= part
+        if linked(path):
+            raise ValueError
+    return read(root / rel)
+
+
+def _ci(root: Path, inv: dict[str, Any]) -> tuple[dict[str, set[str]], list[dict[str, Any]]]:
+    paths: dict[str, set[str]] = {key: set() for key in GATES}
+    review: list[dict[str, Any]] = []
     for rel in inv["ci"]:
-        if not re.fullmatch(r"\.github/workflows/[\w.-]+\.ya?ml", rel) or rel.split("/")[-1].startswith(".env"):
+        kind = _ci_kind(rel)
+        if not kind:
             continue
         try:
-            if linked(root / ".github") or linked(root / ".github/workflows"):
-                raise ValueError
-            body = read(root / rel)
+            body = _safe_read_ci(root, rel)
         except (OSError, ValueError):
             review.append({"id": "ci.unreadable", "source": rel, "line": 0})
             continue
-        seen = set()
-        for n, text, command in _workflow_lines(body):
+        seen: set[str] = set()
+        entries = (_jenkins_lines(body) if kind == "jenkins"
+                   else _yaml_lines(body, YAML_SCRIPT_KEYS.get(kind, ()), YAML_LIST_KEYS.get(kind, ())))
+        for n, text, command in entries:
             if command and (key := _command(text)):
                 paths[key].add(rel)
-            risk = _risk(text, command)
+            risk = _risk(text, command, kind)
             if risk and risk not in seen:
                 review.append({"id": risk, "source": rel, "line": n})
                 seen.add(risk)
     return paths, review
 
 
-def assess(root, inv, policy, evidence=None):
+def assess(root: Path, inv: dict[str, Any], policy: dict[str, Any],
+           evidence: dict[str, Any] | None = None) -> list[dict[str, Any]]:
     """按类别汇总证据强度，等级不代表通过，CI 线索不代表执行。"""
     records = _records(evidence)
-    declared = {key: set() for key in GATES}
-    configs = {key: set() for key in GATES}
+    declared: dict[str, set[str]] = {key: set() for key in GATES}
+    configs: dict[str, set[str]] = {key: set() for key in GATES}
     expired = {(r["source"], r["line"], r["key"]) for r in policy["expired"]}
     for rule in policy["rules"]:
         if rule["draft"] or rule["evidence"] or rule["weak"]:
@@ -196,7 +301,7 @@ def assess(root, inv, policy, evidence=None):
     for key, path in _configured(inv):
         configs[key].add(path)
     ci, review = _ci(root, inv)
-    gates = []
+    gates: list[dict[str, Any]] = []
     for key in GATES:
         record = records.get(key, {})
         level = 2 if configs[key] or ci[key] else int(bool(declared[key]))

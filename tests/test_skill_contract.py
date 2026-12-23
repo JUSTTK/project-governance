@@ -107,6 +107,9 @@ def issues(root):
 class SkillContract(unittest.TestCase):
     def test_repository_documents(self):
         self.assertTrue((ROOT / "SKILL.md").is_file())
+        self.assertTrue((ROOT / "LICENSE").is_file())
+        self.assertTrue((ROOT / "SECURITY.md").is_file())
+        self.assertTrue((ROOT / ".github/dependabot.yml").is_file())
         self.assertTrue((ROOT / "references/usage.html").is_file())
         self.assertEqual(issues(ROOT), [])
 
@@ -142,9 +145,14 @@ class SkillContract(unittest.TestCase):
 
     def test_governance_module_boundaries(self):
         allowed = {
-            "inventory": set(), "rules": {"inventory"}, "context_audit": {"inventory"},
-            "gates": {"inventory"}, "baseline": {"inventory", "rules", "context_audit"},
-            "history": {"inventory", "context_audit"}, "release": {"inventory"},
+            "messages": set(),
+            "inventory": set(),
+            "rules": {"inventory", "messages"},
+            "context_audit": {"inventory", "messages"},
+            "gates": {"inventory"},
+            "baseline": {"inventory", "rules", "context_audit", "messages"},
+            "history": {"inventory", "context_audit", "messages"},
+            "release": {"inventory"},
         }
         modules = {p.stem for p in SCRIPTS.glob("*.py")}
         self.assertEqual(modules, set(allowed) | {"govern"})
@@ -186,6 +194,7 @@ class SkillContract(unittest.TestCase):
         cli = SCRIPTS / "govern.py"
         with TemporaryDirectory() as tmp:
             self.assertEqual(invoke(cli, "scan", tmp).returncode, 0)
+            self.assertEqual(invoke(cli, "audit", "--help").returncode, 0)
             self.assertEqual(invoke(cli, "generate", tmp, "--check").returncode, 1)
             self.assertEqual(invoke(cli, "audit", tmp, "--write").returncode, 2)
             (Path(tmp) / "AGENTS.md").write_text("Use pnpm.\nUse npm.\n", encoding="utf-8")
