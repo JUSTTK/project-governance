@@ -58,7 +58,7 @@ flowchart LR
 | 🛡️ **证据分级与增量棘轮** | 将七类质量门禁按 **L0 未识别 → L1 声明 → L2 静态配置/CI → L3 外部执行 → L4 平台强制** 分级；v2 问题指纹不受行号偏移与 `--lang` 切换影响，支持 `--baseline --new-only` 渐进治理存量 |
 | 🧩 **多 Agent 单一真源** | 统一维护根目录 `AGENTS.md` 与 `CONSTRAINTS.md`，按需为 Codex、Claude Code、Gemini CLI、GitHub Copilot、Cursor、Windsurf、OpenCode 生成或复用精简入口，并检测循环导入与 frontmatter 异常 |
 | 🌐 **全链路中英双语** | 支持 Vue、React、Go、Java、Kotlin、Rust、C、C++、Python 及混合 Monorepo；受管模板、审计报告与冲突报告均支持 `--lang auto\|zh\|en` |
-| 🧭 **六大 CI 平台线索** | 静态识别 GitHub Actions、GitLab CI、CircleCI、Azure Pipelines、Bitbucket Pipelines 与 `Jenkinsfile` 的常见测试/Lint/类型/安全命令及吞错风险 |
+| 🧭 **六大 CI 与静态架构图** | 静态识别 6 大 CI 平台（GitHub Actions / GitLab / CircleCI / Azure / Bitbucket / Jenkinsfile）门禁线索，并采集契约、工作区、边界与 Python/JS-TS/Go 模块级依赖图及循环依赖，支撑架构思想提取与渐进演进选型 |
 
 ### 🚀 快速开始
 
@@ -95,7 +95,7 @@ python -X utf8 -B ".agents/skills/project-governance/scripts/govern.py" update .
 
 | 命令 | 核心能力 | 常用参数 |
 | --- | --- | --- |
-| `scan` | 扫描模块、9 类技术栈、构建清单、测试、CI/配置摘要与治理安全资产（JSON） | 只读 |
+| `scan` | 扫描模块、9 类技术栈、构建清单、测试、CI/配置摘要、治理安全资产与静态架构依赖图（JSON） | 只读 |
 | `audit` | 静态审计指令加载链、行数膨胀、多入口漂移、frontmatter、失效链接、CI/受管区漂移、过期规则与门禁等级 | `--scope` `--budget` `--lang` `--json` `--check` `--strict` `--base` `--changed-only` `--baseline` `--new-only` `--exceptions` `--evidence` |
 | `conflicts` | 比对现有规范或候选草案，输出阻断/复核/重复项、过期规则与未匹配行 | `--candidate` `--target` `--lang` `--json` `--check` `--strict` |
 | `generate` | 预览或生成 `AGENTS.md`、`CONSTRAINTS.md`（缺失可新建，纯手写默认跳过） | `--only` `--lang` `--adopt` `--write` `--check` `--strict` |
@@ -168,7 +168,7 @@ python -X utf8 -B scripts/govern.py audit . --scope . --check
 
 - CI 验收入口 [tests/run_checks.py](tests/run_checks.py) 会拒绝空测试集与任何跳过的用例，并核对 `SKILL.md` 50 行上限、全部本地链接与文档 CLI 示例。
 - GitHub Actions 矩阵覆盖 Ubuntu / Windows × Python 3.10 / 3.12 / 3.15，另独立运行哈希锁定的 Ruff、Mypy 与非阻断覆盖率报告，由 Dependabot 定期追踪工具更新。
-- 真实 Agent 会话行为评估请按 [设计与评估方法](references/practices.md) 执行 G1–G17，并使用 [离线评分器](evals/README.md) 汇总脱敏记录。
+- 真实 Agent 会话行为评估请按 [设计与评估方法](references/practices.md) 执行 G1–G19，并使用 [离线评分器](evals/README.md) 汇总脱敏记录。
 
 </details>
 
@@ -200,7 +200,7 @@ python -X utf8 -B scripts/govern.py audit . --scope . --check
 | 🛡️ **Evidence-Graded Gates & Ratcheting** | Classifies 7 quality gates from **L0 (unknown)** to **L4 (enforced)**; v2 issue fingerprints stay stable across line shifts and `--lang` switches, enabling `--baseline --new-only` ratcheting |
 | 🧩 **Single Source Across 7 Agents** | Keeps root `AGENTS.md` + `CONSTRAINTS.md` as source of truth and reuses or scaffolds thin entrypoints for Codex, Claude Code, Gemini CLI, GitHub Copilot, Cursor, Windsurf, and OpenCode with import-cycle and frontmatter checks |
 | 🌐 **Polyglot & Bilingual** | Supports Vue, React, Go, Java, Kotlin, Rust, C, C++, Python, and mixed monorepos; supports `--lang auto\|zh\|en` across templates, audit reports, and conflict reports |
-| 🧭 **6 CI Platforms Inspected** | Extracts static test/lint/type/security clues and failure-ignoring risks from GitHub Actions, GitLab CI, CircleCI, Azure Pipelines, Bitbucket Pipelines, and `Jenkinsfile` |
+| 🧭 **6 CI Platforms & Static Arch Graph** | Extracts gate clues across 6 CI platforms (GitHub Actions, GitLab, CircleCI, Azure, Bitbucket, Jenkinsfile) plus contracts, workspaces, boundaries, and Python/JS-TS/Go module dependency graphs & cycles to guide architecture discovery and evolution |
 
 ### 🚀 Quick Start
 
@@ -237,7 +237,7 @@ python -X utf8 -B ".agents/skills/project-governance/scripts/govern.py" update .
 
 | Command | Purpose | Key Flags |
 | --- | --- | --- |
-| `scan` | JSON inventory of modules, 9 stacks, manifests, tests, CI/config digests, and governance/security assets | Read-only |
+| `scan` | JSON inventory of modules, 9 stacks, manifests, tests, CI/config digests, governance/security assets, and static architecture clues | Read-only |
 | `audit` | Static audit of instruction chains, line bloat, multi-entry drift, native-rule frontmatter, local links, CI/managed-section drift, expired rules, and gate levels | `--scope` `--budget` `--lang` `--json` `--check` `--strict` `--base` `--changed-only` `--baseline` `--new-only` `--exceptions` `--evidence` |
 | `conflicts` | Compares existing rules or a candidate draft and reports blocking conflicts, review items, duplicates, expired tags, and unmatched lines | `--candidate` `--target` `--lang` `--json` `--check` `--strict` |
 | `generate` | Previews or creates/refreshes `AGENTS.md` and `CONSTRAINTS.md` (creates missing files; skips handwritten docs by default) | `--only` `--lang` `--adopt` `--write` `--check` `--strict` |
@@ -310,7 +310,7 @@ python -X utf8 -B scripts/govern.py audit . --scope . --check
 
 - [tests/run_checks.py](tests/run_checks.py) fails on empty suites or skipped tests, and contract tests verify the 50-line `SKILL.md` cap, local links, CLI examples, version parity, module boundaries, and stdlib-only imports.
 - GitHub Actions runs across Ubuntu / Windows × Python 3.10 / 3.12 / 3.15, plus hash-pinned Ruff, Mypy, and a non-blocking coverage job with Dependabot tracking updates.
-- For live agent evaluations, run scenarios G1–G17 from [Practices & Evals](references/practices.md) and score sanitized logs with [evals/README.md](evals/README.md).
+- For live agent evaluations, run scenarios G1–G19 from [Practices & Evals](references/practices.md) and score sanitized logs with [evals/README.md](evals/README.md).
 
 </details>
 

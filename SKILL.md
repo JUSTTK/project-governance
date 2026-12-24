@@ -25,6 +25,7 @@ python -X utf8 -B "<skill>/scripts/govern.py" adapt . --targets claude,gemini,co
 | 扫描 | scan 输出 JSON，查清模块、命令、治理与安全资产 | 根据[技术栈](references/stacks.md)核实相关模块，用实际调用链和反例校正推断 |
 | 生成或更新 | 查阅目标及父级规则，按[维护流程](references/workflow.md)做确定性分层 | 能下沉为 Linter/Hook/CI 的不下写冗长正文；根 AGENTS.md 做索引，CONSTRAINTS.md 收录验收与防测试篡改约定 |
 | 质量审计 | audit 初筛，再用[审计表](references/audit.md)抽查改动面 | 核对[架构边界](references/architecture.md)、[测试有效性](references/testing.md)、[发布与回退](references/reliability.md)及安全护栏。单独审计不修复 |
+| 架构与选型 | scan/audit 读取 architecture 依赖图、环路与契约线索 | 按[架构指南](references/architecture.md)结合代码与 ADR 提炼真实设计思想；选型/演进建议遵循最小足够复杂度并标为建议，不硬贴标签 |
 | 增量与门禁 | 依[命令契约](references/cli.md)选择 --base 或 --baseline | 区分[静态配置、执行记录和平台强制](references/quality-gates.md)。仅使用可信基线、例外及证据，默认不读取 Git 历史 |
 | 提交与版本 | 按[合并策略](references/change-management.md)选择 commits 的检查对象 | 仅在项目采用约定式提交时检查标题。使用 --version 与 doctor 核对指定安装副本，不自动同步 |
 | 排查冲突 | 按[冲突说明](references/conflicts.md)比较现有规则、到期例外与草案 | 同范围互斥时保留有效原文，撤回冲突候选；复核过期规则与未识别条款，优先引用同义规则 |

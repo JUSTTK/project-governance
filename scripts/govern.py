@@ -12,6 +12,7 @@ from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
 
+import architecture
 import baseline
 import gates
 import history
@@ -379,6 +380,46 @@ def audit_modules(data: dict[str, Any], lang: str) -> None:
             print(text(lang, "audit.module.point", point=point))
 
 
+def audit_architecture(data: dict[str, Any], lang: str) -> None:
+    arch = data.get("architecture")
+    if not arch:
+        return
+    graph = arch.get("graph") or {}
+    has_any = any(arch.get(k) for k in ("contracts", "migrations", "workspaces", "boundaries", "layer_clues")) or graph.get("nodes")
+    if not has_any:
+        return
+    print(text(lang, "audit.arch"))
+    for field, msg_key in (
+        ("contracts", "audit.arch.contracts"),
+        ("migrations", "audit.arch.migrations"),
+        ("workspaces", "audit.arch.workspaces"),
+        ("boundaries", "audit.arch.boundaries"),
+        ("layer_clues", "audit.arch.layers"),
+    ):
+        if arch.get(field):
+            print(text(lang, msg_key, items=listing(arch[field], 8, lang)))
+    if graph.get("files_analyzed"):
+        langs = " / ".join(graph.get("languages") or []) or "-"
+        print(text(
+            lang, "audit.arch.graph",
+            langs=langs,
+            files=graph["files_analyzed"],
+            skipped=graph["files_skipped"],
+            nodes=len(graph["nodes"]),
+            edges=len(graph["edges"]),
+            cycles=len(graph["cycles"]),
+        ))
+        if graph.get("roots"):
+            print(text(lang, "audit.arch.roots", items=listing(graph["roots"], 8, lang)))
+        if graph.get("leaves"):
+            print(text(lang, "audit.arch.leaves", items=listing(graph["leaves"], 8, lang)))
+        if graph.get("fan_in_top"):
+            top = text(lang, "list.sep").join(f"{code(name)}({count})" for name, count in graph["fan_in_top"])
+            print(text(lang, "audit.arch.fan_in", items=top))
+        for cycle in graph.get("cycles", []):
+            print(text(lang, "audit.arch.cycles", cycle=" → ".join(map(code, cycle))))
+
+
 def audit(data: dict[str, Any], lang: str = "zh") -> None:
     print(text(lang, "audit.title"))
     print(text(lang, "audit.version", version=VERSION))
@@ -394,6 +435,7 @@ def audit(data: dict[str, Any], lang: str = "zh") -> None:
     if "unmatched_exceptions" in data:
         print(text(lang, "audit.unmatched_exceptions", count=data["unmatched_exceptions"]))
     audit_clues(data, lang)
+    audit_architecture(data, lang)
     if data["imports"]:
         print(text(lang, "audit.imports"))
         for edge in data["imports"]:
@@ -497,8 +539,9 @@ def build_parser() -> argparse.ArgumentParser:
 def run_audit(args: argparse.Namespace, root: Path, inv: Inventory, policy: dict[str, Any], blocked: bool,
               lang: str, docs: dict[str, str], files: set[str]) -> int:
     scope = directory(root, args.scope or ".")
+    arch = architecture.analyze(root, inv, files=files)
     data = audit_data(root, inv, scope, args.budget or BUDGET, extract, render, review_points, commands,
-                      policy=policy, docs=dict(docs), files=files, lang=lang)
+                      policy=policy, docs=dict(docs), files=files, lang=lang, arch=arch)
     data.update(tool_version=VERSION, policy=policy)
     evidence = baseline.load_json(args.evidence) if args.evidence else None
     data["gates"] = gates.assess(root, inv, policy, evidence)
@@ -603,6 +646,7 @@ def main(argv: list[str] | None = None) -> int:
     inv = scan(root, files=files, notes=notes)
     inv.update(tool_version=VERSION, schema_version=1)
     if args.mode == "scan":
+        inv["architecture"] = architecture.analyze(root, inv, files=files)
         print(json.dumps(inv, indent=2, ensure_ascii=False))
         return 0
     lang = resolve_lang(args, root)

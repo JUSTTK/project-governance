@@ -13,7 +13,7 @@ from rules import OWNER_RE
 
 SCHEMA_VERSION = 2
 WAIVABLE = {"context.bloat", "context.multi_entry", "guardrail.review", "test.unknown", "ci.unknown",
-            "context.budget", "native.frontmatter", "ref.unverified"}
+            "context.budget", "native.frontmatter", "ref.unverified", "arch.cycle"}
 
 
 def unique_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
@@ -121,8 +121,17 @@ def annotate(
         report["unmatched_exceptions"] = len(approved.keys() - current)
 
 
+def _touches_changed(issue: dict[str, Any], paths: set[str], visible: set[str]) -> bool:
+    if issue["blocking"] or issue["source"] in visible:
+        return True
+    for node in issue.get("cycle", ()):
+        if node in visible or any(p == node or p.startswith((node + "/", node + ".")) for p in paths):
+            return True
+    return False
+
+
 def filter_changed(report: dict[str, Any]) -> None:
-    """仅过滤展示。保留全局发现、冲突、硬错误和所有会阻断检查的问题。"""
+    """仅过滤展示。保留全局发现、冲突、硬错误、涉及改动路径的环路及所有阻断项。"""
     paths = set(report["changes"]["files"])
     affected: set[str] = set()
     for rel in paths:
@@ -133,4 +142,4 @@ def filter_changed(report: dict[str, Any]) -> None:
     report["filtered"] = True
     report["modules"] = {k: v for k, v in report["modules"].items() if k in affected}
     visible = paths | affected | {"."}
-    report["issues"] = [i for i in report["issues"] if i["blocking"] or i["source"] in visible]
+    report["issues"] = [i for i in report["issues"] if _touches_changed(i, paths, visible)]

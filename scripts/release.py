@@ -4,13 +4,13 @@ import re
 from pathlib import Path
 from typing import Any
 
-from inventory import linked, read
+from inventory import safe_read
 
 VERSION = "1.0.0"
 HERE = Path(__file__).resolve().parents[1]
-FILES = ["SKILL.md", "agents/openai.yaml",
-         *(f"scripts/{name}.py" for name in ("govern", "context_audit", "inventory", "rules", "baseline",
-                                             "gates", "history", "messages", "release")),
+FILES = ["SKILL.md", "LICENSE", "agents/openai.yaml",
+         *(f"scripts/{name}.py" for name in ("govern", "architecture", "context_audit", "inventory", "rules",
+                                             "baseline", "gates", "history", "messages", "release")),
          *(f"references/{name}.md" for name in ("adapters", "audit", "conflicts", "practices", "stacks", "workflow",
                                                "architecture", "testing", "reliability", "change-management",
                                                "quality-gates", "cli")),
@@ -18,13 +18,8 @@ FILES = ["SKILL.md", "agents/openai.yaml",
 
 
 def contents(root: Path, rel: str) -> str | None:
-    path = root
     try:
-        for part in Path(rel).parts:
-            path /= part
-            if linked(path):
-                return None
-        return read(path).replace("\r\n", "\n")
+        return safe_read(root, rel).replace("\r\n", "\n")
     except (OSError, ValueError):
         return None
 

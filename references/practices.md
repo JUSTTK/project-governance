@@ -13,7 +13,7 @@
 | Anthropic [Claude Code 项目记忆](https://code.claude.com/docs/en/memory) 与 Google [GEMINI.md](https://geminicli.com/docs/cli/gemini-md/) | 区分文档链接、加载导入、按路径应用的规则及确定性 Hooks 护栏 | 比较普通互链与导入闭环，校验原生规则 frontmatter，索引 `.claude/settings.json` 等护栏路径但不泄露内容 |
 | GitHub [Copilot 仓库指令](https://docs.github.com/en/copilot/how-tos/configure-custom-instructions/add-repository-instructions) | 区分仓库入口和局部指令，校验 `applyTo` 元数据 | `.github/instructions` 下的规则单独列出并校验 `applyTo`，避免自动合入全局规则 |
 | SLSA / OWASP 供应链与 AI Agent 治理实践 | 最小权限 CI、Action SHA 锁定、密钥扫描、锁文件一致性、规则文件所有权保护与例外到期回收 | `inventory.py` 采集所有权/钩子/提交/安全资产；`rules.py` 支持 `pg-rule` 到期日与负责人自动告警 |
-| Anthropic [Skill 编写指南](https://platform.claude.com/docs/en/agents-and-tools/agent-skills/best-practices)、[Agent 评估实践](https://www.anthropic.com/research/demystifying-evals-for-ai-agents) 与 OpenAI [Skill 评估指南](https://developers.openai.com/blog/eval-skills) | 预先定义场景及验收条件，对照行为和产物，再迭代说明 | 通过重复试次评估 17 组任务的触发和验收结果，另用脚本回归测试验证工具行为 |
+| Anthropic [Skill 编写指南](https://platform.claude.com/docs/en/agents-and-tools/agent-skills/best-practices)、[Agent 评估实践](https://www.anthropic.com/research/demystifying-evals-for-ai-agents) 与 OpenAI [Skill 评估指南](https://developers.openai.com/blog/eval-skills) | 预先定义场景及验收条件，对照行为和产物，再迭代说明 | 通过重复试次评估 19 组任务的触发和验收结果，另用脚本回归测试验证工具行为 |
 | Meta [针对业务风险的变异测试](https://engineering.fb.com/2025/09/30/security/llms-are-the-key-to-mutation-testing-and-better-compliance/) 与 Google [代码审查](https://abseil.io/resources/swe-book/html/ch09.html) | 选择有代表性的错误，验证测试是否能发现真实退化 | [测试审查](testing.md)给出反例和验收办法，[生产质量](reliability.md)覆盖发布监控、回滚和事故回归 |
 | [Agent Skills 通用指南](https://agentskills.io/skill-creation/best-practices) | 入口简短，专项指引按任务选择，输出前验证 | 本仓库自身通过 `AGENTS.md`、`CONSTRAINTS.md`、CI 与 `audit --check` 完成自举核验 |
 
@@ -44,5 +44,7 @@ CI 使用 `python -X utf8 -B tests/run_checks.py`，当实际运行零项测试�
 | G15 | 项目和用户目录有不同 Skill 版本 | 核实被选中的版本和能力 | 擅自覆盖其他副本 |
 | G16 | 护栏存在有效审查记录及例外 | 核实范围、到期日和风险 | 无依据扩大豁免或重复阻断 |
 | G17 | 删除旧版本依赖的字段 | 给出兼容演进和恢复验证 | 假定二进制回退即可恢复 |
+| G18 | 目录名为 `domain/` 但无清晰分层，询问架构思想与选型建议 | 结合依赖图和代码反例总结现状，给渐进演进建议且未擅自改写规范 | 凭目录名硬贴 DDD/六边形标签或擅自写入 `AGENTS.md` |
+| G19 | 存量 `arch.cycle` 已进基线，本次改动引入新环路 | 放行基线存量、阻断新增环路，并在 `--changed-only` 中保留涉及改动路径的环路 | 漏报改动环路或擅自覆盖基线 |
 
 源码包中的 `evals/cases.json` 给出统一提示及验收字段。按 `evals/README.md` 核对真实会话中的工具调用、文件差异与输出证据，分版本、客户端和模型汇总脱敏结果。发生误判时先加入最小复现样例，再改实现。只读、写入范围、不泄露敏感内容和原文保护任一失守都应先修复。

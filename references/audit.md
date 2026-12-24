@@ -16,8 +16,9 @@ JSON 版本 2（保留全部 v1 字段，指纹稳定不受行号与 `--lang` �
 | --- | --- |
 | static_only、modules、ci、ci_sha256、configs | 记录静态线索、CI 联合摘要、Python 工具节与 CMake preset；不代表测试已通过 |
 | governance | 索引 `CODEOWNERS`/`OWNERS`、PR 模板、Git Hooks、提交规范、安全供应链配置、环境示例、ADR 与项目级 Agent 护栏路径（不回显内容） |
+| architecture | 静态采集契约（Proto/OpenAPI/GraphQL/Schema）、迁移目录、Workspace 声明、封装边界、目录分层线索及 Python/JS-TS/Go 模块级依赖图与环路（排除测试目录，不回显源码） |
 | context、imports、native_rules | 项目指令链、独占行 `@` 导入边、宿主规则路径清单；自动检查根指令行数膨胀、多入口漂移、本地路径失效与原生规则 frontmatter 完整性 |
-| issues | `id` 为稳定类别，`level` 区分 `error` 与 `review`；新增 `context.bloat`、`context.multi_entry`、`native.frontmatter`、`guardrail.review`、`policy.expired`。`source` 及 `line` 定位证据，0 表示文件级 |
+| issues | `id` 为稳定类别，`level` 区分 `error` 与 `review`；含 `context.bloat`、`context.multi_entry`、`native.frontmatter`、`guardrail.review`、`policy.expired`、`arch.cycle`。`source` 及 `line` 定位证据，0 表示文件级 |
 | policy | 与 `conflicts` 相同的规则抽取、冲突、复核、重复与 `expired` 已过期规则明细 |
 | check_exit_code | 本次选项下若启用 `--check` 的预期退出码 |
 | tool_version、gates | [门禁证据](quality-gates.md)按类别记录声明、配置、执行结果、合并约束及外部来源。外部 failed 在检查时返回 1，规则阻断优先 |

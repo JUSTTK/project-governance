@@ -203,7 +203,33 @@ class Incremental(unittest.TestCase):
         result = self.run_cli("doctor", "--check", "--json", expected=1)
         self.assertIn("SKILL.md", result["different"])
         self.assertIn("scripts/govern.py", result["missing"])
+        self.assertIn("LICENSE", result["missing"])
         self.assertFalse(result["same_location"])
+
+    def test_multi_stack_dependency_and_ci_bypass_changes(self):
+        cases = (
+            ("pyproject.toml", "[project]\ndependencies = ['a==1']\n",
+             "[project]\ndependencies = ['a==1', 'PRIVATE_MARKER==2']\n", "change.dependencies"),
+            ("requirements.txt", "click==8.0\n", "click==8.0\nPRIVATE_MARKER==1.0\n", "change.dependencies"),
+            ("go.mod", "module demo\nrequire (\n\tgolang.org/x/sys v0.1.0\n)\n",
+             "module demo\nrequire (\n\tgolang.org/x/sys v0.1.0\n\tPRIVATE_MARKER v1.0.0\n)\n", "change.dependencies"),
+            ("Cargo.toml", "[dependencies]\nserde = '1'\n",
+             "[dependencies]\nserde = '1'\nPRIVATE_MARKER = '2'\n", "change.dependencies"),
+            ("pom.xml", "<dependencies></dependencies>",
+             "<dependencies><dependency><artifactId>PRIVATE_MARKER</artifactId></dependency></dependencies>",
+             "change.dependencies"),
+            ("build.gradle.kts", "dependencies {\n}\n",
+             'dependencies {\n    implementation("com.demo:PRIVATE_MARKER:1.0")\n}\n', "change.dependencies"),
+            (".circleci/config.yml", "jobs:\n  t:\n    steps:\n      - run: pytest\n",
+             "jobs:\n  t:\n    steps:\n      - run: pytest || true\n", "change.gate"),
+            ("azure-pipelines.yml", "steps:\n  - script: pytest\n",
+             "steps:\n  - script: pytest\n    continueOnError: true\n", "change.gate"),
+        )
+        for rel, old, new, expected_id in cases:
+            with self.subTest(rel=rel):
+                found = list(history.review_change(rel, old, new))
+                self.assertIn(expected_id, [i["id"] for i in found])
+                self.assertNotIn("PRIVATE_MARKER", json.dumps(found))
 
     def test_git_error_diagnostics_redacted(self):
         cases = (

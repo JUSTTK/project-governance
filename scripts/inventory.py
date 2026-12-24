@@ -6,6 +6,7 @@ import os
 import re
 import stat
 import sys
+from collections.abc import Callable
 from pathlib import Path, PurePosixPath
 from typing import Any
 
@@ -96,6 +97,22 @@ CONFIG_PATTERN = re.compile(
     r"dependabot\.ya?ml|\.pre-commit-config\.ya?ml|\.?lefthook\.ya?ml|commitlint\.config\..+|\.commitlintrc.*)"
 )
 MAX_BYTES = 1_000_000
+CI_FILES = {
+    ".gitlab-ci.yml",
+    "Jenkinsfile",
+    "azure-pipelines.yml",
+    ".circleci/config.yml",
+    "bitbucket-pipelines.yml",
+}
+
+
+def is_ci_file(rel: str) -> bool:
+    """统一识别受监控的 CI 流水线路径，供扫描、门禁与增量审查复用。"""
+    return rel in CI_FILES or (
+        rel.startswith(".github/workflows/")
+        and rel.endswith((".yml", ".yaml"))
+        and not rel.rsplit("/", 1)[-1].startswith(".env")
+    )
 
 
 def is_test_file(rel: str) -> bool:
@@ -126,6 +143,19 @@ def read(path: Path) -> str:
     if b"\0" in data:
         raise ValueError(f"不支持二进制文件 {path.name}")
     return data.decode("utf-8-sig")
+
+
+def safe_read(root: Path, rel: str, reader: Callable[[Path], str] = read) -> str:
+    """按相对路径逐段拦截链接后再读取文件，避免越出项目根或经软链跳转。"""
+    parts = PurePosixPath(rel).parts
+    if not parts or PurePosixPath(rel).is_absolute() or ".." in parts:
+        raise ValueError(f"无法安全读取 {rel}")
+    path = root
+    for part in parts:
+        path /= part
+        if linked(path):
+            raise ValueError(f"无法安全读取 {path.name}")
+    return reader(path)
 
 
 def paths(root: Path, notes: list[str]) -> set[str]:
@@ -517,9 +547,7 @@ def scan(root: Path, files: set[str] | None = None, notes: list[str] | None = No
     native = native_rules(root, files, notes)
     native_set = set(native)
     docs = sorted(f for f in files if PurePosixPath(f).name in INFO and f not in native_set)
-    ci = sorted(f for f in files if f in {".gitlab-ci.yml", "Jenkinsfile", "azure-pipelines.yml",
-                                         ".circleci/config.yml", "bitbucket-pipelines.yml"}
-                or f.startswith(".github/workflows/") and f.endswith((".yml", ".yaml")))
+    ci = sorted(f for f in files if is_ci_file(f))
     ci_sha256 = digest_files(root, ci, notes, "CI")
     configs = sorted(f for f in files if CONFIG_PATTERN.fullmatch(PurePosixPath(f).name))
     governance = collect_governance(root, files)

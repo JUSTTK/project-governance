@@ -291,6 +291,7 @@ def audit_data(
     docs: dict[str, str] | None = None,
     files: set[str] | None = None,
     lang: str = "zh",
+    arch: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     docs = {rel: read(root / rel) for rel in inv["docs"]} if docs is None else dict(docs)
     issues = [finding("scan.note", ".", note, key=note) for note in inv["notes"]]
@@ -340,6 +341,10 @@ def audit_data(
         issues.append(finding("module.unknown", ".", text(lang, "module.unknown")))
     if not inv["ci"]:
         issues.append(finding("ci.unknown", ".", text(lang, "ci.unknown")))
+    if arch:
+        for cycle in arch.get("graph", {}).get("cycles", []):
+            item = finding("arch.cycle", cycle[0], text(lang, "arch.cycle"), key="->".join(cycle))
+            issues.append(dict(item, cycle=cycle))
     result: dict[str, Any] = {
         "schema_version": 2,
         "static_only": True,
@@ -352,6 +357,8 @@ def audit_data(
         "modules": modules,
         "issues": issues,
     }
+    if arch is not None:
+        result["architecture"] = arch
     if "ci_sha256" in inv:
         result["ci_sha256"] = inv["ci_sha256"]
     return result

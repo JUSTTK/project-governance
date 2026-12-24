@@ -5,7 +5,7 @@ from collections.abc import Iterator
 from pathlib import Path, PurePosixPath
 from typing import Any
 
-from inventory import linked, read
+from inventory import is_ci_file, read, safe_read
 
 GATES = ("tests", "lint", "types", "architecture", "security", "commit", "ownership")
 RULES = {
@@ -236,7 +236,9 @@ def _risk(text: str, command: bool, kind: str) -> str | None:
 
 
 def _ci_kind(rel: str) -> str | None:
-    if re.fullmatch(r"\.github/workflows/[\w.-]+\.ya?ml", rel) and not rel.split("/")[-1].startswith(".env"):
+    if not is_ci_file(rel):
+        return None
+    if re.fullmatch(r"\.github/workflows/[\w.-]+\.ya?ml", rel):
         return "github"
     return {
         ".gitlab-ci.yml": "gitlab",
@@ -247,15 +249,6 @@ def _ci_kind(rel: str) -> str | None:
     }.get(rel)
 
 
-def _safe_read_ci(root: Path, rel: str) -> str:
-    path = root
-    for part in PurePosixPath(rel).parts[:-1]:
-        path /= part
-        if linked(path):
-            raise ValueError
-    return read(root / rel)
-
-
 def _ci(root: Path, inv: dict[str, Any]) -> tuple[dict[str, set[str]], list[dict[str, Any]]]:
     paths: dict[str, set[str]] = {key: set() for key in GATES}
     review: list[dict[str, Any]] = []
@@ -264,7 +257,7 @@ def _ci(root: Path, inv: dict[str, Any]) -> tuple[dict[str, set[str]], list[dict
         if not kind:
             continue
         try:
-            body = _safe_read_ci(root, rel)
+            body = safe_read(root, rel, read)
         except (OSError, ValueError):
             review.append({"id": "ci.unreadable", "source": rel, "line": 0})
             continue

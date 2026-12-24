@@ -6,6 +6,7 @@ from pathlib import Path
 SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
 sys.path.insert(0, str(SCRIPTS))
 try:
+    architecture = import_module("architecture")
     baseline = import_module("baseline")
     context_audit = import_module("context_audit")
     govern = import_module("govern")

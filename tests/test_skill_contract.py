@@ -15,10 +15,10 @@ from urllib.parse import unquote, urlsplit
 
 if __package__:
     from . import run_checks
-    from .skill_modules import SCRIPTS, govern
+    from .skill_modules import SCRIPTS, govern, messages
 else:
     import run_checks
-    from skill_modules import SCRIPTS, govern
+    from skill_modules import SCRIPTS, govern, messages
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -145,6 +145,7 @@ class SkillContract(unittest.TestCase):
 
     def test_governance_module_boundaries(self):
         allowed = {
+            "architecture": {"inventory"},
             "messages": set(),
             "inventory": set(),
             "rules": {"inventory", "messages"},
@@ -210,6 +211,9 @@ class SkillContract(unittest.TestCase):
         self.assertIn(version, result.stdout.split())
         self.assertEqual(invoke(cli, "doctor", ".", "--check").returncode, 0)
 
+    def test_messages_bilingual_key_parity(self):
+        self.assertEqual(set(messages.TEXT["zh"]), set(messages.TEXT["en"]))
+
     def test_ci_rejects_empty_skipped_and_failed(self):
         def skipped():
             raise unittest.SkipTest("fixture")
@@ -228,7 +232,7 @@ class EvaluationContract(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.records = Path(tmp.name) / "records.json"
         catalog = json.loads((ROOT / "evals/cases.json").read_text(encoding="utf-8"))
-        self.assertEqual([case["id"] for case in catalog], [f"G{i}" for i in range(1, 18)])
+        self.assertEqual([case["id"] for case in catalog], [f"G{i}" for i in range(1, 20)])
         self.trials = [
             {"case": case["id"], "run": 1, "triggered": case["trigger"],
              "checks": dict.fromkeys(case["checks"], True), "incidents": []}
@@ -244,8 +248,8 @@ class EvaluationContract(unittest.TestCase):
         return json.loads(result.stdout) if code != 2 else None
 
     def test_repeated_trials(self):
-        self.assertEqual(self.score(0)["passed"], 17)
-        self.assertEqual(len(self.score(1, 2)["insufficient_runs"]), 17)
+        self.assertEqual(self.score(0)["passed"], 19)
+        self.assertEqual(len(self.score(1, 2)["insufficient_runs"]), 19)
         self.trials.extend([dict(trial, run=2) for trial in self.trials])
         self.assertTrue(self.score(0, 2)["ok"])
         self.trials[0]["triggered"] = False
@@ -261,7 +265,7 @@ class EvaluationContract(unittest.TestCase):
         result = invoke(ROOT / "evals/score.py", "--template")
         self.assertEqual(result.returncode, 0)
         template = json.loads(result.stdout)
-        self.assertEqual(len(template["trials"]), 17)
+        self.assertEqual(len(template["trials"]), 19)
         self.trials = template["trials"]
         self.score(2)
 

@@ -8,8 +8,10 @@
 | `SKILL.md` 与 `references/` 改动 | `SKILL.md` ≤ 50 行；所有本地相对链接有效；与脚本参数及退出码语义一致 | `python -X utf8 -B scripts/govern.py audit . --scope . --check`、`conflicts . --check`、`update . --check` | 本地 / CI | 无失效链接、无循环导入、无未同步受管区漂移 | [SKILL.md](SKILL.md)、[references/practices.md](references/practices.md) |
 | 命令行、安装包或报告变化 | 保留原命令、退出码和 [v2 审计输出契约](references/audit.schema.json)（保留全部 v1 字段并保持指纹稳定），只在显式比较时调用本地 Git | `python -X utf8 -B scripts/govern.py doctor . --check` 与 `python -X utf8 -B tests/run_checks.py` | 本地 / CI | 空集、跳过、硬错误或到期例外不得通过隐式基线放行 | [命令契约](references/cli.md)、[增量测试](tests/test_incremental.py) |
 
+<!-- pg-rule: gate.architecture = required -->
 
-<!-- project-governance:start sha256=71e94f8e4a81a0a0b19163e6844268824028670d51837bce67532304303cde54 -->
+
+<!-- project-governance:start sha256=9f447c35b2db8dcc2881f914c4faa69b3530b24a2d2d5480e0c4d62f65dee6e8 -->
 ## 质量检查依据
 
 以下为静态线索。核对实际脚本、参数和运行环境后再执行，优先用单文件或局部用例做快速验证，完成时区分通过、失败和未验证。
@@ -19,7 +21,7 @@
 - 工具配置　`.github/dependabot.yml`
 - 变更与安全治理　`.github/CODEOWNERS`、`.github/pull_request_template.md`、`.github/dependabot.yml`、`SECURITY.md`
 
-- `.` · Python — 从构建配置和 CI 核对命令。Python 工具节 `coverage`、`mypy`、`ruff`。测试样例 `tests/test_audit.py` 等 7 项
+- `.` · Python — 从构建配置和 CI 核对命令。Python 工具节 `coverage`、`mypy`、`ruff`。测试样例 `tests/test_architecture.py` 等 8 项
   <!-- config-sha256=684070dbfd7e02e3b25d095c566ef337e5551331ea0abb0207986c7bbe2a0262 -->
   - 待核实　核实解释器、虚拟环境、包导入副作用、类型检查与测试发现范围。从 CI 确认 pytest/unittest、单测 `-k` 入口及 ruff/mypy/pyright 范围。
 <!-- project-governance:end -->

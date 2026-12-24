@@ -13,16 +13,27 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 
 from context_audit import finding
-from inventory import AGENT_GUARDRAIL_PATHS, IGNORE, MAX_BYTES, is_test_file, linked, paths
+from inventory import AGENT_GUARDRAIL_PATHS, IGNORE, MAX_BYTES, is_ci_file, is_test_file, linked, paths
 from messages import text
 
 SUBJECT = re.compile(r"[a-zA-Z][\w-]*(?:\([^\r\n()]+\))?!?: \S.*")
 SKIP = re.compile(r"@(?:unittest\.)?skip\b|@Disabled\b|@Ignore\b|(?:it|describe|test)\.skip\b|pytest\.mark\.skip|t\.Skip\(")
 ASSERT = re.compile(r"\b(?:assert\w*|expect|require)\b")
-BYPASS = re.compile(r"\|\|\s*(?:true\b|exit\s+0\b|:)|--passWithNoTests\b|continue-on-error:\s*true\b|allow_failure:\s*true\b")
+BYPASS = re.compile(
+    r"\|\|\s*(?:true\b|exit\s+0\b|:)|--passWithNoTests\b|"
+    r"continue-on-error:\s*true\b|allow_failure:\s*true\b|continueOnError:\s*true\b"
+)
 SUPPRESS = re.compile(r"#\s*(?:noqa|type:\s*ignore)|@ts-(?:ignore|nocheck)|//\s*nolint|eslint-disable")
 SOURCE = {".py", ".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".mts", ".cts", ".go", ".rs", ".java", ".kt",
           ".c", ".cpp", ".cc", ".cxx", ".vue"}
+DEP_MANIFEST_NAMES = {"package.json", "pyproject.toml", "go.mod", "Cargo.toml", "pom.xml",
+                      "build.gradle", "build.gradle.kts", "libs.versions.toml"}
+REQ_TXT = re.compile(r"^requirements(?:[._-][\w.-]+)?\.txt$", re.I)
+GRADLE_DEP = re.compile(
+    r"^\s*(?:implementation|api|compileOnly|runtimeOnly|testImplementation|testRuntimeOnly|"
+    r"kapt|ksp|classpath)\s*[\(\s]",
+)
+POM_DEP = re.compile(r"<dependency\b[^>]*>(.*?)</dependency>", re.S)
 
 
 def _git_error(exc: OSError | subprocess.SubprocessError) -> str:
@@ -42,7 +53,7 @@ def _git_error(exc: OSError | subprocess.SubprocessError) -> str:
     return "无法读取本地 Git 对象，请核对仓库、基准引用及历史完整性"
 
 
-def git(root: Path, *args: str) -> bytes:
+def git(root: Path, *args: str, stdin_bytes: bytes | None = None) -> bytes:
     # 只查本机对象，不调用 diff、checkout、项目过滤器、fsmonitor 或网络。
     env = {k: v for k, v in os.environ.items() if not k.upper().startswith("GIT_")}
     env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull, GIT_ALLOW_PROTOCOL="",
@@ -52,10 +63,40 @@ def git(root: Path, *args: str) -> bytes:
         raise ValueError("需要仓库外的 Git 可执行文件")
     command = [binary, "--no-replace-objects", "-c", "core.fsmonitor=false", "-C", str(root), *args]
     try:
+        if stdin_bytes is None:
+            return subprocess.run(command, check=True, env=env, capture_output=True,
+                                  stdin=subprocess.DEVNULL, timeout=30).stdout
         return subprocess.run(command, check=True, env=env, capture_output=True,
-                              stdin=subprocess.DEVNULL, timeout=30).stdout
+                              input=stdin_bytes, timeout=30).stdout
     except (OSError, subprocess.SubprocessError) as exc:
         raise ValueError(_git_error(exc)) from None
+
+
+def read_blobs(root: Path, oids: list[str]) -> dict[str, bytes]:
+    """用单次 git cat-file --batch 批量读取多个历史对象，减少逐文件子进程开销。"""
+    unique = list(dict.fromkeys(oid for oid in oids if oid))
+    if not unique:
+        return {}
+    raw = git(root, "cat-file", "--batch", stdin_bytes=("\n".join(unique) + "\n").encode("ascii"))
+    blobs: dict[str, bytes] = {}
+    pos, total = 0, len(raw)
+    while pos < total:
+        nl = raw.find(b"\n", pos)
+        if nl == -1:
+            break
+        header = raw[pos:nl].decode("ascii", "replace").split()
+        pos = nl + 1
+        if len(header) == 3 and header[1] == "blob":
+            size = int(header[2])
+            blobs[header[0]] = raw[pos:pos + size]
+            pos += size + 1
+        elif len(header) >= 2 and header[1] == "missing":
+            continue
+        elif len(header) == 3 and header[2].isdigit():
+            pos += int(header[2]) + 1
+        else:
+            break
+    return blobs
 
 
 def revision(root: Path, ref: str) -> str:
@@ -113,6 +154,83 @@ def dependencies(raw: str) -> set[tuple[str, str, str]] | None:
         return None
 
 
+def _is_dep_manifest(name: str) -> bool:
+    return name in DEP_MANIFEST_NAMES or bool(REQ_TXT.fullmatch(name))
+
+
+def _toml_dep_entries(body: str, sections: set[str],
+                      inline_keys: set[str] | frozenset[str] = frozenset()) -> set[str]:
+    entries: set[str] = set()
+    active: str | None = None
+    in_array = False
+    for raw in body.splitlines():
+        line = raw.split("#", 1)[0].strip()
+        if not line:
+            continue
+        if line.startswith("[") and not in_array:
+            header = line.strip("[] ").lower()
+            active = header if any(header == s or header.startswith(s + ".") for s in sections) else None
+            continue
+        if in_array:
+            entries.update(re.findall(r"""["']([^"']+)["']""", line))
+            if "]" in line:
+                in_array = False
+            continue
+        if active is not None:
+            key = line.split("=", 1)[0].strip().lower()
+            if inline_keys:
+                if key in inline_keys:
+                    rhs = line.split("=", 1)[1] if "=" in line else ""
+                    entries.update(re.findall(r"""["']([^"']+)["']""", rhs))
+                    if "[" in rhs and "]" not in rhs:
+                        in_array = True
+            else:
+                entries.add(f"{active}:{line}")
+    return entries
+
+
+def _manifest_deps(name: str, body: str) -> set[str] | None:
+    if name == "package.json":
+        parsed = dependencies(body)
+        return None if parsed is None else {f"{g}:{n}:{v}" for g, n, v in parsed}
+    if REQ_TXT.fullmatch(name):
+        return {line.split("#", 1)[0].strip() for line in body.splitlines()
+                if line.split("#", 1)[0].strip() and not line.strip().startswith(("-r", "--requirement"))}
+    if name == "pyproject.toml":
+        proj = _toml_dep_entries(body, {"project"}, {"dependencies"})
+        opt = _toml_dep_entries(body, {"project.optional-dependencies", "dependency-groups",
+                                       "tool.poetry.dependencies", "tool.poetry.group"})
+        return proj | opt
+    if name == "go.mod":
+        entries: set[str] = set()
+        in_block = False
+        for raw in body.splitlines():
+            line = raw.split("//", 1)[0].strip()
+            if not line:
+                continue
+            if re.match(r"^(?:require|replace)\s*\(", line):
+                in_block = True
+                continue
+            if in_block:
+                if line.startswith(")"):
+                    in_block = False
+                else:
+                    entries.add(line)
+            elif line.startswith(("require ", "replace ")):
+                entries.add(line.split(None, 1)[1].strip())
+        return entries
+    if name == "Cargo.toml":
+        return _toml_dep_entries(body, {"dependencies", "dev-dependencies", "build-dependencies",
+                                        "workspace.dependencies"})
+    if name == "pom.xml":
+        return {" ".join(block.split()) for block in POM_DEP.findall(body)}
+    if name in {"build.gradle", "build.gradle.kts"}:
+        return {line.strip() for line in body.splitlines() if GRADLE_DEP.match(line)}
+    if name == "libs.versions.toml":
+        return _toml_dep_entries(body, {"versions", "libraries", "plugins"})
+    return set()
+
+
 def increased(regex: re.Pattern[str], old: str, new: str) -> bool:
     def selected(body: str) -> Counter[str]:
         return Counter(line.strip() for line in body.splitlines() if regex.search(line))
@@ -140,12 +258,11 @@ def review_change(rel: str, old: str, new: str, lang: str = "zh") -> Iterator[di
             yield finding("change.assertions", rel, text(lang, "change.assertions"))
     if path.suffix.lower() in SOURCE and increased(SUPPRESS, old, new):
         yield finding("change.suppression", rel, text(lang, "change.suppression"))
-    if path.name == "package.json":
-        a, b = dependencies(old), dependencies(new)
+    if _is_dep_manifest(path.name):
+        a, b = _manifest_deps(path.name, old), _manifest_deps(path.name, new)
         if a is None or b is None or b - a:
             yield finding("change.dependencies", rel, text(lang, "change.dependencies"))
-    if rel.startswith(".github/workflows/") or path.name in {"package.json", ".gitlab-ci.yml", "Jenkinsfile",
-                                                             "azure-pipelines.yml", "bitbucket-pipelines.yml"}:
+    if is_ci_file(rel) or path.name == "package.json":
         if not new.strip() or increased(BYPASS, old, new):
             yield finding("change.gate", rel, text(lang, "change.gate"))
 
@@ -155,6 +272,12 @@ def same_blob(content: bytes, oid: str) -> bool:
     digest.update(b"blob %d\0" % len(content))
     digest.update(content)
     return digest.hexdigest() == oid
+
+
+def _needs_text_review(rel: str) -> bool:
+    path = PurePosixPath(rel)
+    return (is_test_file(rel) or path.suffix.lower() in SOURCE
+            or is_ci_file(rel) or _is_dep_manifest(path.name))
 
 
 def changes(
@@ -173,6 +296,7 @@ def changes(
     scanned = paths(root, []) if files is None else files
     after = {rel for rel in scanned & tracked if monitored(rel)}
     changed: dict[str, str] = {}
+    pending_review: list[tuple[str, str, bytes]] = []
     skipped = 0
     budget = 256 * 1024 * 1024
     for rel in sorted(set(before) | after):
@@ -199,15 +323,17 @@ def changes(
         else:
             current = b""
         changed[rel] = "added" if not blob else "deleted" if rel not in after else "modified"
-        if not (is_test_file(rel) or path.suffix.lower() in SOURCE or rel.startswith(".github/workflows/")
-                or path.name in {"package.json", ".gitlab-ci.yml", "Jenkinsfile", "azure-pipelines.yml",
-                                 "bitbucket-pipelines.yml"}):
+        if not _needs_text_review(rel):
             continue
         if size > MAX_BYTES or len(current) > MAX_BYTES or size > budget:
             skipped += 1
             continue
         budget -= size
-        original = git(root, "cat-file", "blob", blob) if blob else b""
+        pending_review.append((rel, blob, current))
+
+    blobs = read_blobs(root, [blob for _, blob, _ in pending_review if blob])
+    for rel, blob, current in pending_review:
+        original = blobs.get(blob, b"") if blob else b""
         if b"\0" in original or b"\0" in current:
             skipped += 1
             continue

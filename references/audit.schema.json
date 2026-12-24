@@ -11,6 +11,21 @@
     "modules": {"type": "object", "additionalProperties": {"type": "object", "required": ["stacks", "tests", "test_count", "evidence"]}},
     "ci": {"$ref": "#/$defs/paths"},
     "governance": {"type": "object"},
+    "architecture": {
+      "type": "object",
+      "required": ["contracts", "migrations", "workspaces", "boundaries", "layer_clues", "graph"],
+      "properties": {
+        "contracts": {"$ref": "#/$defs/paths"},
+        "migrations": {"$ref": "#/$defs/paths"},
+        "workspaces": {"$ref": "#/$defs/paths"},
+        "boundaries": {"$ref": "#/$defs/paths"},
+        "layer_clues": {"$ref": "#/$defs/paths"},
+        "graph": {
+          "type": "object",
+          "required": ["languages", "files_analyzed", "files_skipped", "truncated", "nodes", "edges", "cycles", "roots", "leaves", "fan_in_top"]
+        }
+      }
+    },
     "check_exit_code": {"enum": [0, 1, 3]},
     "policy": {"type": "object", "required": ["documents", "rules", "counts", "findings", "expired", "unmatched_candidate_lines", "notes"]},
     "filtered": {"type": "boolean"},

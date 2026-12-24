@@ -30,7 +30,7 @@ python -X utf8 -B "<skill>/scripts/govern.py" audit . --changed-only --strict --
 
 - `--base` 使用本地 Git 分支、标签、提交或祖先引用，对照该提交与当前工作区的最终内容，包含暂存、未暂存和未忽略的新增文件。同一路径只报告最终结果。未指定基准的 `--changed-only` 使用 HEAD。先确保基准已在本地且正确，工具不 fetch、不 checkout、不调用目标脚本或自定义差异过滤器。
 - 只在完整检出的仓库根使用。路径沿用扫描器排除项，另外排除环境文件和护栏配置。比较普通文件内容，忽略常见换行转换，不解析重命名、权限变化或 LFS。超过单文件 8 MB 或总读取预算 256 MB 的内容可标为 unverified。风险提示仅比较 1 MB 内文本，未完整检查会提示 change.incomplete。
-- `changes.files` 记录路径及变化类型。对测试跳过、断言标记减少、静态检查豁免、部分 CI 吞错与 npm 依赖变化提供启发式复核。重构、移动和注释可能触发提示，条件分支和间接命令也可能漏检。需核实真实变更和执行结果。
+- `changes.files` 记录路径及变化类型。对测试跳过、断言标记减少、静态检查豁免、六类 CI 吞错与多技术栈依赖清单变化（`package.json`、`pyproject.toml`、`requirements*.txt`、`go.mod`、`Cargo.toml`、`pom.xml`、`build.gradle*`、`libs.versions.toml`）提供启发式复核。重构、移动和注释可能触发提示，条件分支和间接命令也可能漏检。需核实真实变更和执行结果。
 - `--changed-only` 聚焦变化路径、直接归属模块和全局问题，仍保留全部阻断项、策略与门禁。它不改变退出码。全库的 `--scope` 仅用于 Codex 指令链估算。
 
 ## 对照报告和例外
@@ -44,7 +44,7 @@ python -X utf8 -B "<skill>/scripts/govern.py" audit . --lang en --check
 
 仅使用经审查、与本次范围和预算一致的完整 v2 报告作为基线。需要保存时由调用方显式留存 `audit --json` 输出，CLI 不更新基线。拒绝经过过滤的报告或旧版 v1 报告。对照依据是 issues 中的类别（`id`）、路径（`source`）、级别（`level`）与稳定语义键指纹，不受行号偏移或报告语言（`--lang auto|zh|en`）切换影响。相同指纹合并统计。comparison.absent 只表示本次未见，报告范围或工具升级也会影响差异。政策冲突和门禁等级需另外查看 policy、gates。
 
-默认对照只标 new 和 existing。只有显式 `--new-only --strict --check` 才允许已有普通复核提示通过。可放行类别限定为 context.bloat、context.multi_entry、context.budget、guardrail.review、native.frontmatter、test.unknown、ci.unknown 和 ref.unverified。审批基线时核对实际配置，指纹不含原文，不能证明原配置未变。硬错误、规则复核或冲突、到期项、扫描不完整、新增风险和外部失败均不可借此放行。
+默认对照只标 new 和 existing。只有显式 `--new-only --strict --check` 才允许已有普通复核提示通过。可放行类别限定为 context.bloat、context.multi_entry、context.budget、guardrail.review、native.frontmatter、test.unknown、ci.unknown、ref.unverified 和 arch.cycle。审批基线时核对实际配置，指纹不含原文，不能证明原配置未变。硬错误、规则复核或冲突、到期项、扫描不完整、新增风险和外部失败均不可借此放行。
 
 例外文件使用如下格式（`schema_version: 2`）。将占位指纹换成审计中具体问题的 64 位 fingerprint。每个指纹仅出现一次，仅限以上普通复核类别。到期当天仍有效，次日按本地日期提示过期。未匹配项只计数，理由不写入报告。不要在清单中放入日志或密钥。
 
