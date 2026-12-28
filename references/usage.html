@@ -233,16 +233,13 @@ input[aria-invalid=true]{border-color:#ab571a;background:#fffbf2}
 <p>解压完整的 <code>project-governance/</code> 目录，顶层应有 <code>SKILL.md</code>，保留 <code>scripts/</code>、<code>references/</code> 和 <code>agents/</code>。已有安装时先比对副本。</p></div>
 <div class="box">
 <h3>2　在目标仓库运行</h3>
-<p>从业务仓库根目录执行下方示例。这里假设已安装到 <code>.agents/skills/</code>。安装位置不同，可在<a href="#cmd">命令生成器</a>中切换。日常静态审计无需 Git。</p></div>
+<p>在目标仓库根目录打开 Agent，发送下方提示词。使用命令行时，可在<a href="#cmd">命令生成器</a>中选择安装路径。</p></div>
 <div class="box">
 <h3>3　先看检查结论</h3>
 <p>从 <code>issues</code> 找问题，从 <code>policy</code> 看冲突，再用 <code>gates</code> 核对门禁证据。静态分析不运行项目代码，也不会自行安装依赖或改写 CI。</p></div>
 </div>
 <div class="clip">
-<div><span>第一条命令 · Codex 项目级安装 · 只读</span><button aria-label="复制第一条命令 · Codex 项目级安装 · 只读" aria-live="polite" class="interactive" data-copy="quick-cli" type="button">复制</button></div><pre id="quick-cli" tabindex="0">python -X utf8 -B ".agents/skills/project-governance/scripts/govern.py" audit . --scope . --json --check</pre></div>
-<p class="hint"><strong>刚从 1.x 升级？</strong> 工具版本已升至 2.0.0，审计报告仍使用 Schema v2。含旧环路的基线或 v1 报告需要在原基准提交上重建。<a href="#migration">查看迁移步骤</a></p>
-<div class="clip">
-<div><span>也可以在对话中开始 · 只读</span><button aria-label="复制也可以在对话中开始 · 只读" aria-live="polite" class="interactive" data-copy="quick" type="button">复制</button></div><pre id="quick" tabindex="0">请使用 project-governance 扫描并审计当前仓库。按模块列出已有规范、冲突、质量检查和证据路径。标明哪些结论还需要运行测试才能确认。只在对话里展示，不写文件，不执行项目命令。</pre></div></section>
+<div><span>只读审计提示词</span><button aria-label="复制只读审计提示词" aria-live="polite" class="interactive" data-copy="quick" type="button">复制</button></div><pre id="quick" tabindex="0">请用 project-governance 只读审计当前仓库。按模块列出规范、冲突、质量检查和证据路径，标明待验证项。仅在对话中报告，不写文件，不执行项目命令。</pre></div></section>
 
 <section id="agents">
 <h2><span>02</span>选择 Agent 与任务</h2>
