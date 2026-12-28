@@ -50,17 +50,27 @@ def verify(payload):
             raise ValueError("Release copy differs from checkout")
         sample = folder / "sample"
         sample.mkdir()
-        cli = [sys.executable, "-E", "-s", "-X", "utf8", "-B", str(target / "scripts/govern.py")]
+        # -s still runs site-packages hooks such as coverage's .pth file. Test the
+        # stdlib-only installation without letting those hooks write into sample.
+        cli = [sys.executable, "-E", "-S", "-X", "utf8", "-B", str(target / "scripts/govern.py")]
+
         def invoke(*args):
-            return subprocess.run([*cli, *args], cwd=sample, capture_output=True,
-                                  check=True, encoding="utf-8", timeout=30).stdout
-        version = invoke("--version").strip()
+            output = subprocess.run([*cli, *args], cwd=sample, capture_output=True,
+                                    check=True, encoding="utf-8", timeout=30).stdout
+            if any(sample.iterdir()):
+                raise ValueError(f"Installed CLI {args[0]} modified the sample directory")
+            return output
+
+        if invoke("--version").strip() != "project-governance " + release.VERSION:
+            raise ValueError("Installed CLI version mismatch")
         result = json.loads(invoke("audit", ".", "--json"))
         spec = json.loads((target / "references/audit.schema.json").read_text(encoding="utf-8"))
-        if (version != "project-governance " + release.VERSION or result["tool_version"] != release.VERSION
-                or result["schema_version"] != spec["properties"]["schema_version"]["const"]
-                or set(spec["required"]) - result.keys() or any(sample.iterdir())):
-            raise ValueError("Installed CLI failed smoke test")
+        if not isinstance(result, dict) or set(spec["required"]) - result.keys():
+            raise ValueError("Installed CLI audit report missing required fields")
+        if result.get("tool_version") != release.VERSION:
+            raise ValueError("Installed CLI audit tool version mismatch")
+        if result.get("schema_version") != spec["properties"]["schema_version"]["const"]:
+            raise ValueError("Installed CLI audit schema version mismatch")
 
 
 def main():

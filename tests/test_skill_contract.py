@@ -7,6 +7,7 @@ import shlex
 import subprocess
 import sys
 import unittest
+import venv
 from contextlib import redirect_stderr, redirect_stdout
 from html.parser import HTMLParser
 from pathlib import Path
@@ -229,6 +230,36 @@ class SkillContract(unittest.TestCase):
         with self.assertRaises(ValueError):
             with mock.patch.object(package_skill.release, "FILES", ["SKILL.md"]):
                 package_skill.verify(first)
+
+    def test_installed_cli_isolated_from_site_hooks(self):
+        # Reproduce coverage's startup hook without depending on coverage or pip.
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            env = root / "venv"
+            venv.EnvBuilder(with_pip=False).create(env)
+            python = env / ("Scripts/python.exe" if sys.platform == "win32" else "bin/python")
+            packages = next(env.rglob("site-packages"))
+            (packages / "fixture.pth").write_text(
+                "import pathlib; pathlib.Path('.coverage.fixture').touch()\n", encoding="utf-8")
+            subprocess.run([str(python), "-E", "-s", "-B", "-c", "pass"], cwd=root, check=True, timeout=30)
+            self.assertTrue((root / ".coverage.fixture").is_file())
+            with mock.patch.object(package_skill.sys, "executable", str(python)):
+                package_skill.verify(package_skill.build())
+
+    def test_installed_cli_rejects_unexpected_files_after_each_command(self):
+        run = subprocess.run
+        payload = package_skill.build()
+
+        def leave_file(argv, **kwargs):
+            result = run(argv, **kwargs)
+            if command in argv:
+                (kwargs["cwd"] / ".coverage.fixture").touch()
+            return result
+
+        for command in ("--version", "audit"):
+            with self.subTest(command=command), mock.patch.object(package_skill.subprocess, "run", leave_file):
+                with self.assertRaisesRegex(ValueError, f"{command} modified the sample directory"):
+                    package_skill.verify(payload)
 
     def test_coverage_thresholds(self):
         self.assertEqual(coverage_gate.hunk_lines(b"@@ -1 +2 @@\n@@ -3,2 +4,2 @@\n@@ -8 +10,0 @@"), {2, 4, 5})
