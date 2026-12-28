@@ -2,10 +2,12 @@
 
 import re
 from collections.abc import Iterator
+from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 from typing import Any
 
-from inventory import is_ci_file, read, safe_read
+from inventory import is_ci_file, linked, read, safe_read
+from yaml_text import uncomment as _uncomment
 
 GATES = ("tests", "lint", "types", "architecture", "security", "commit", "ownership")
 RULES = {
@@ -52,16 +54,66 @@ YAML_LIST_KEYS = {
 }
 
 
-def _records(evidence: dict[str, Any] | None) -> dict[str, dict[str, Any]]:
+def _timestamp(value: Any) -> datetime:
+    error = "门禁证据时间需要有效的 UTC 时间戳"
+    if not isinstance(value, str) or not re.fullmatch(
+        r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{3}(?:[0-9]{3})?)?(?:Z|\+00:00)", value
+    ):
+        raise ValueError(error)
+    try:
+        return datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        raise ValueError(error) from None
+
+
+def _validate_binding(root: Path, evidence: dict[str, Any], commit: str | None, scope: str | None) -> None:
+    """仅对比调用方明确提供的上下文，不读取 Git 或信任证据自报的提交。"""
+    sha = evidence["commit_sha"]
+    if (not isinstance(sha, str) or not re.fullmatch(r"[a-fA-F0-9]{40}(?:[a-fA-F0-9]{24})?", sha)
+            or not commit or commit.lower() != sha.lower()):
+        raise ValueError("v2 门禁证据需要与 --evidence-commit 一致的完整提交 SHA")
+    for key in ("provider", "run_id"):
+        if not isinstance(evidence[key], str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}", evidence[key]):
+            raise ValueError("v2 门禁证据需要有效的 provider 和 run_id")
+    requested = "." if scope is None else scope
+    where = PurePosixPath(requested)
+    if (requested != evidence["scope"] or str(where) != requested or where.anchor or ".." in where.parts
+            or re.search(r"[:\\\x00-\x1f]", requested)):
+        raise ValueError("门禁证据需匹配 --evidence-scope 指定的仓库内相对目录")
+    path = root
+    try:
+        for part in where.parts:
+            path /= part
+            if linked(path) or not path.is_dir():
+                raise ValueError("--evidence-scope 不存在或经过链接")
+    except OSError:
+        raise ValueError("无法读取 --evidence-scope 指定的目录") from None
+    collected, expiry = _timestamp(evidence["collected_at"]), _timestamp(evidence["expires_at"])
+    if not collected <= datetime.now(timezone.utc) < expiry:
+        raise ValueError("门禁证据已过期或尚未生效")
+
+
+def _records(root: Path, evidence: dict[str, Any] | None,
+             commit: str | None, scope: str | None) -> dict[str, dict[str, Any]]:
     """仅接收固定枚举，拒绝附加的原始日志、说明或传入的自评等级。"""
+    error = "门禁证据格式错误，请核对 schema_version、gates、result 和 enforced"
+    if evidence is not None and not isinstance(evidence, dict):
+        raise ValueError(error)
+    version = evidence.get("schema_version") if evidence else None
+    if version != 2 and (commit is not None or scope is not None):
+        raise ValueError("--evidence-commit 和 --evidence-scope 仅适用于 v2 门禁证据")
     if evidence is None:
         return {}
-    error = "门禁证据格式错误，请核对 schema_version、gates、result 和 enforced"
-    if not isinstance(evidence, dict) or set(evidence) != {"schema_version", "gates"}:
+    records = evidence.get("gates")
+    if type(version) is not int or version not in (1, 2) or not isinstance(records, dict) or not records:
         raise ValueError(error)
-    version, records = evidence["schema_version"], evidence["gates"]
-    if type(version) is not int or version != 1 or not isinstance(records, dict) or not records:
+    fields = {"schema_version", "gates"}
+    if version == 2:
+        fields.update(("commit_sha", "scope", "collected_at", "expires_at", "provider", "run_id"))
+    if set(evidence) != fields:
         raise ValueError(error)
+    if version == 2:
+        _validate_binding(root, evidence, commit, scope)
     for key, item in records.items():
         if key not in GATES or not isinstance(item, dict) or set(item) - {"result", "enforced"}:
             raise ValueError(error)
@@ -129,55 +181,100 @@ def _unquote_yaml(value: str) -> str:
     return value
 
 
-def _yaml_lines(body: str, scalar_keys: tuple[str, ...] = (), list_keys: tuple[str, ...] = ()) -> Iterator[tuple[int, str, bool]]:
-    """提取常见 YAML 流水线的命令与配置行，不解释模板、锚点或完整 YAML。"""
-    block: int | None = None
-    list_indent: int | None = None
-    for number, raw in enumerate(body.splitlines(), 1):
+def _block_commands(lines: list[str], start: int, end: int, folded: bool,
+                    normal_indent: int | None) -> Iterator[tuple[int, str, bool]]:
+    """折叠标量的相邻同级文本合为一句。空行和额外缩进保留命令边界。"""
+    pending: list[str] = []
+    first = start
+    for index in range(start, end):
+        raw = lines[index]
         line = raw.strip()
-        if not line or line.startswith("#"):
+        indent = len(raw) - len(raw.lstrip())
+        if line and normal_indent is None:
+            normal_indent = indent
+        if folded and line and indent == normal_indent:
+            if not pending:
+                first = index
+            pending.append(line)
+            continue
+        if pending:
+            yield first + 1, _uncomment(" ".join(pending)), True
+            pending.clear()
+        if line:
+            yield index + 1, _uncomment(line), True
+    if pending:
+        yield first + 1, _uncomment(" ".join(pending)), True
+
+
+def _yaml_lines(body: str, scalar_keys: tuple[str, ...] = (),
+                list_keys: tuple[str, ...] = ()) -> Iterator[tuple[int, str, bool | None]]:
+    """识别受支持的标量、列表和块。命令标记为 None 表示需复核的 YAML 语法。"""
+    lines = body.splitlines()
+    list_indent: int | None = None
+    trigger_indent: int | None = None
+    event_indent: int | None = None
+    number = 0
+    while number < len(lines):
+        raw = lines[number]
+        number += 1
+        line = _uncomment(raw)
+        if not line:
             continue
         indent = len(raw) - len(raw.lstrip())
-        if block is not None:
-            if indent > block:
-                yield number, line, True
-                continue
-            block = None
-        if list_indent is not None:
-            if indent > list_indent or (indent == list_indent and line.startswith("- ")):
-                if line.startswith("- "):
-                    item = line[2:].strip()
-                    if re.fullmatch(r"[|>][-+]?(?:\s+#.*)?", item):
-                        block = indent
-                    else:
-                        yield number, _unquote_yaml(item), True
-                    continue
-            else:
-                list_indent = None
         field = re.sub(r"^-\s+", "", line)
-        matched = False
-        for key in scalar_keys:
-            if field.startswith(key + ":"):
-                value = field[len(key) + 1:].strip()
-                if re.fullmatch(r"[|>][-+]?(?:\s+#.*)?", value):
-                    block = indent + len(line) - len(field)
-                elif value:
-                    yield number, _unquote_yaml(value), True
-                matched = True
-                break
-        if matched:
+        item = field != line
+        offset = indent + len(line) - len(field)
+        name, separator, value = field.partition(":")
+        name, value = _unquote_yaml(name.strip()), value.strip()
+        if trigger_indent is not None and (indent < trigger_indent or (indent == trigger_indent and not item)):
+            trigger_indent = None
+        if name == "on" and separator:
+            if not value:
+                trigger_indent, event_indent = offset, None
+            elif value.startswith("[") and not value.endswith("]"):
+                # 多行事件列表只识别简单标量。遇到其他字段立即交回主循环。
+                first = number
+                parts = [value]
+                while number < len(lines) and not parts[-1].endswith("]"):
+                    part = _uncomment(lines[number])
+                    if ":" in part:
+                        break
+                    parts.append(part)
+                    number += 1
+                yield first, "on: " + " ".join(parts), False
+                continue
+        elif trigger_indent is not None and (item or separator):
+            if event_indent is None:
+                event_indent = indent
+            if indent == event_indent:
+                field = "on: " + name
+        if list_indent is not None and (indent < list_indent or (indent == list_indent and not item)):
+            list_indent = None
+        if item and list_indent is not None:
+            value, offset, command = field, indent, True
+        else:
+            command = bool(separator and (name in scalar_keys or name in list_keys))
+            if command and name in list_keys and not value:
+                list_indent = offset
+        if re.fullmatch(r"[|>](?:[-+]?[1-9]?|[1-9][-+])", value):
+            start = number
+            while number < len(lines):
+                following = lines[number]
+                if following.strip() and len(following) - len(following.lstrip()) <= offset:
+                    break
+                number += 1
+            if command:
+                size = value[1:].strip("+-")
+                yield from _block_commands(lines, start, number, value[0] == ">",
+                                           offset + int(size) if size else None)
             continue
-        for key in list_keys:
-            if field.startswith(key + ":"):
-                value = field[len(key) + 1:].strip()
-                if value:
-                    yield number, _unquote_yaml(value), True
-                else:
-                    list_indent = indent + len(line) - len(field)
-                matched = True
-                break
-        if not matched:
+        if not command:
             yield number, field, False
+        elif value:
+            if value.startswith(("*", "&", "!", "[", "{", "|", ">", "${{")):
+                yield number, "", None
+            else:
+                yield number, _unquote_yaml(value), True
 
 
 def _jenkins_lines(body: str) -> Iterator[tuple[int, str, bool]]:
@@ -213,9 +310,11 @@ def _jenkins_lines(body: str) -> Iterator[tuple[int, str, bool]]:
             yield number, single[2].strip(), True
 
 
-def _risk(text: str, command: bool, kind: str) -> str | None:
+def _risk(text: str, command: bool | None, kind: str) -> str | None:
+    if command is None:
+        return "ci.unverified"
     if command:
-        if re.search(r"\|\|\s*(?:true|exit\s+0)\b|--passWithNoTests\b", text):
+        if re.search(r"\|\|\s*(?:true|exit\s+0)\b|--passWithNoTests\b", _uncomment(text, hide_quotes=True)):
             return "ci.failure_ignored"
         return None
     if kind == "github":
@@ -224,8 +323,14 @@ def _risk(text: str, command: bool, kind: str) -> str | None:
                 return "ci.action_tag"
         if re.match(r"permissions:\s*write-all\b", text):
             return "ci.write_all"
-        if re.match(r"(?:on:\s*\[?\s*)?pull_request_target\b", text):
-            return "ci.pull_request_target"
+        key, sep, value = text.partition(":")
+        if sep and _unquote_yaml(key.strip()) == "on":
+            events = value.strip()
+            if events.startswith(("*", "&", "{")) or (events.startswith("[") and not events.endswith("]")):
+                return "ci.unverified"
+            if any(_unquote_yaml(event.strip()) == "pull_request_target"
+                   for event in events.strip("[]").split(",")):
+                return "ci.pull_request_target"
         if re.match(r"continue-on-error:\s*true\b", text):
             return "ci.failure_ignored"
     elif kind == "gitlab" and re.match(r"allow_failure:\s*true\b", text):
@@ -275,9 +380,10 @@ def _ci(root: Path, inv: dict[str, Any]) -> tuple[dict[str, set[str]], list[dict
 
 
 def assess(root: Path, inv: dict[str, Any], policy: dict[str, Any],
-           evidence: dict[str, Any] | None = None) -> list[dict[str, Any]]:
+           evidence: dict[str, Any] | None = None, *,
+           evidence_commit: str | None = None, evidence_scope: str | None = None) -> list[dict[str, Any]]:
     """按类别汇总证据强度，等级不代表通过，CI 线索不代表执行。"""
-    records = _records(evidence)
+    records = _records(root, evidence, evidence_commit, evidence_scope)
     declared: dict[str, set[str]] = {key: set() for key in GATES}
     configs: dict[str, set[str]] = {key: set() for key in GATES}
     expired = {(r["source"], r["line"], r["key"]) for r in policy["expired"]}
@@ -298,12 +404,15 @@ def assess(root: Path, inv: dict[str, Any], policy: dict[str, Any],
     for key in GATES:
         record = records.get(key, {})
         level = 2 if configs[key] or ci[key] else int(bool(declared[key]))
+        confidence = "direct" if ci[key] else ("none", "declaration", "configured")[level]
         if record:
             level = 4 if record.get("enforced") else 3
+            confidence = "bound" if evidence_commit else "reported"
         gates.append({
             "id": key, "level": level, "sources": sorted(declared[key] | configs[key] | ci[key]),
             "declarations": sorted(declared[key]), "configs": sorted(configs[key]), "ci_sources": sorted(ci[key]),
             "external": bool(record), "result": record.get("result"), "enforced": record.get("enforced"),
+            "confidence": confidence, "evidence_scope": (evidence_scope or ".") if confidence == "bound" else None,
             "ci_review": review if key == "security" else [],
         })
     return gates

@@ -11,17 +11,17 @@
 <!-- pg-rule: gate.architecture = required -->
 
 
-<!-- project-governance:start sha256=9f447c35b2db8dcc2881f914c4faa69b3530b24a2d2d5480e0c4d62f65dee6e8 -->
+<!-- project-governance:start sha256=d3db8aed4604537a072570ab1817c5ec47c9f8b80f98c8ab03ec98c53e45f868 -->
 ## 质量检查依据
 
 以下为静态线索。核对实际脚本、参数和运行环境后再执行，优先用单文件或局部用例做快速验证，完成时区分通过、失败和未验证。
 验证改动影响的行为和失败路径。禁止为通过检查而静默跳过测试、弱化或改写既有断言、扩大忽略范围或放宽阈值；修改既有断言须说明契约变更依据。
 - CI 入口　`.github/workflows/ci.yml`
-  <!-- ci-sha256=fd23e7c9f2477fc5f53a32bc35fa6eaf8cb7ce8f6f655f6319f4bc2c2040b905 -->
+  <!-- ci-sha256=cd97e12fbb996297da4d02d76bfdd6dabda2520d8e2942e480376638bbd8f706 -->
 - 工具配置　`.github/dependabot.yml`
 - 变更与安全治理　`.github/CODEOWNERS`、`.github/pull_request_template.md`、`.github/dependabot.yml`、`SECURITY.md`
 
 - `.` · Python — 从构建配置和 CI 核对命令。Python 工具节 `coverage`、`mypy`、`ruff`。测试样例 `tests/test_architecture.py` 等 8 项
-  <!-- config-sha256=684070dbfd7e02e3b25d095c566ef337e5551331ea0abb0207986c7bbe2a0262 -->
+  <!-- config-sha256=0cd759b9501b85d0286b167daa5bf21f87bee29d0cf5a65c9070bb844a1b634f -->
   - 待核实　核实解释器、虚拟环境、包导入副作用、类型检查与测试发现范围。从 CI 确认 pytest/unittest、单测 `-k` 入口及 ruff/mypy/pyright 范围。
 <!-- project-governance:end -->

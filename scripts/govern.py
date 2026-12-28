@@ -1,13 +1,9 @@
 """项目治理文档预览、维护与静态初筛。默认只读。"""
 import argparse
-import errno
 import hashlib
 import json
-import os
 import re
-import stat
 import sys
-import tempfile
 from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
@@ -17,13 +13,14 @@ import baseline
 import gates
 import history
 from context_audit import BUDGET, audit_data, directory, inspect_links
-from inventory import INFO, linked, paths, read, scan
+from filesystem import Change, publish, safe, validate_size
+from filesystem import replace_file as replace_file
+from inventory import INFO, paths, read, scan
 from messages import text
 from release import VERSION, doctor
 from rules import inspect, report
 
 Inventory = dict[str, Any]
-Change = tuple[str, bytes | None, bytes]
 
 ROOT = "AGENTS.md"
 QA = "CONSTRAINTS.md"
@@ -43,13 +40,6 @@ COPILOT_TEXT = {
 MARK = "<!-- project-governance:"
 END = MARK + "end -->"
 BEGIN = re.compile(re.escape(MARK) + r"start sha256=([0-9a-f]{64}) -->")
-LINK_FALLBACK_ERRNOS = {
-    errno.EPERM,
-    errno.EXDEV,
-    errno.EACCES,
-    getattr(errno, "ENOTSUP", -1),
-    getattr(errno, "EOPNOTSUPP", -1),
-}
 STACK_POINTS = ("Vue", "React", "Go", "Java", "Kotlin", "Rust", "C", "C++", "Python")
 DEFAULTS: dict[str, Any] = {
     "write": False, "check": False, "adopt": False, "only": "both", "lang": None, "targets": None,
@@ -206,59 +196,6 @@ def region_lang(region: re.Match[str]) -> str:
     return "en" if region[2].startswith(("## Project ", "## Quality ")) else "zh"
 
 
-def safe(root: Path, rel: str | Path) -> Path:
-    """仅允许固定目标，拒绝重定向到项目外的路径与大小写混写。"""
-    root = Path(root).resolve(strict=True)
-    path = root
-    for part in Path(rel).parts:
-        if path.is_dir() and any(p.name.casefold() == part.casefold() and p.name != part for p in path.iterdir()):
-            raise ValueError(f"{rel} 存在文件名大小写冲突")
-        path = path / part
-        if os.path.lexists(path) and linked(path):
-            raise ValueError(f"{rel} 包含链接或联接点")
-    if not path.resolve().is_relative_to(root):
-        raise ValueError("目标越过项目根目录")
-    if path.exists() and (not path.is_file() or path.stat().st_size > 1000000 or path.stat().st_nlink > 1):
-        raise ValueError(f"{rel} 不是可安全更新的普通文件")
-    return path
-
-
-def default_mode() -> int:
-    """新文件沿用进程 umask，与普通创建文件的权限一致，而不是临时文件的 0600。"""
-    mask = os.umask(0)
-    os.umask(mask)
-    return 0o666 & ~mask
-
-
-def replace_file(root: Path, rel: str, before: bytes | None, after: bytes) -> None:
-    """同目录原子替换，保存前再检查是否出现并发改动。"""
-    path = safe(root, rel)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as stream:
-        tmp = Path(stream.name)
-        stream.write(after)
-    try:
-        if before is None:
-            tmp.chmod(default_mode())
-            try:
-                os.link(tmp, path)
-            except OSError as exc:
-                if exc.errno not in LINK_FALLBACK_ERRNOS:
-                    raise
-                safe(root, rel)
-                flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
-                fd = os.open(path, flags, 0o666)
-                with os.fdopen(fd, "wb") as handle:
-                    handle.write(after)
-        else:
-            if safe(root, rel).read_bytes() != before:
-                raise ValueError(f"{rel} 已变化，请重新预览")
-            tmp.chmod(stat.S_IMODE(path.stat().st_mode))
-            os.replace(tmp, path)
-    finally:
-        tmp.unlink(missing_ok=True)
-
-
 def adapter_targets(args: argparse.Namespace, root: Path, lang: str) -> dict[str, str | None]:
     if not read(safe(root, ROOT)).strip():
         raise ValueError("需要非空根 AGENTS.md")
@@ -323,6 +260,7 @@ def plan(args: argparse.Namespace, root: Path, inv: Inventory, lang: str = "zh")
                 continue
             new, preview = planned
         after = (b"\xef\xbb\xbf" if before and before.startswith(b"\xef\xbb\xbf") else b"") + new.encode()
+        validate_size(rel, after)
         if after == before:
             print(rel, "一致")
         else:
@@ -338,6 +276,8 @@ def audit_gates(data: dict[str, Any], lang: str) -> None:
         origin = text(lang, "audit.gate.external" if gate["external"] else "audit.gate.static")
         print("-", gate["id"], f"L{gate['level']}", origin, gate["result"] or text(lang, "audit.gate.unknown_result"),
               text(lang, enforcement[gate["enforced"]]), listing(gate["sources"], lang=lang))
+        if gate.get("evidence_scope"):
+            print("  -", text(lang, "audit.gate.scope"), code(gate["evidence_scope"]))
         for note in gate.get("ci_review", []):
             print(text(lang, "audit.gate.review"), code(note["id"]), code(f"{note['source']}:{note['line']}"))
 
@@ -385,7 +325,7 @@ def audit_architecture(data: dict[str, Any], lang: str) -> None:
     if not arch:
         return
     graph = arch.get("graph") or {}
-    has_any = any(arch.get(k) for k in ("contracts", "migrations", "workspaces", "boundaries", "layer_clues")) or graph.get("nodes")
+    has_any = any(arch.get(k) for k in ("contracts", "migrations", "workspaces", "boundaries", "layer_clues")) or graph.get("nodes") or graph.get("incomplete")
     if not has_any:
         return
     print(text(lang, "audit.arch"))
@@ -398,7 +338,7 @@ def audit_architecture(data: dict[str, Any], lang: str) -> None:
     ):
         if arch.get(field):
             print(text(lang, msg_key, items=listing(arch[field], 8, lang)))
-    if graph.get("files_analyzed"):
+    if graph.get("files_analyzed") or graph.get("incomplete"):
         langs = " / ".join(graph.get("languages") or []) or "-"
         print(text(
             lang, "audit.arch.graph",
@@ -452,6 +392,10 @@ def audit(data: dict[str, Any], lang: str = "zh") -> None:
                        expires=item["exception"]["expires"]))
         if item.get("cycle"):
             print("  -", " → ".join(map(code, item["cycle"])))
+            if item.get("new_edge_count"):
+                print("  -", text(lang, "audit.arch.added", count=item["new_edge_count"]))
+                for src, dst in item["new_edges"]:
+                    print("    -", code(src), "→", code(dst))
     if not data["issues"]:
         print(text(lang, "audit.no_issues"))
     report(data["policy"], lang=lang)
@@ -494,6 +438,9 @@ def build_parser() -> argparse.ArgumentParser:
     audit_cmd.add_argument("--scope", help="估算 Codex 项目指令的相对工作目录，不缩小全仓检查范围")
     audit_cmd.add_argument("--budget", type=int, help="Codex 项目指令字节预算，默认 32768")
     audit_cmd.add_argument("--evidence", type=Path, help="补充外部执行与强制证据 JSON")
+    audit_cmd.add_argument("--evidence-commit", help="外部证据对应的完整提交 SHA")
+    audit_cmd.add_argument("--evidence-scope", help="外部证据适用目录，默认仓库根")
+    audit_cmd.add_argument("--baseline-json", action="store_true", help="仅输出可供 --baseline 使用的精简 JSON")
     audit_cmd.add_argument("--base", help="比较本地 Git 基准到工作区")
     audit_cmd.add_argument("--changed-only", action="store_true", help="聚焦改动模块，默认基准 HEAD，保留阻断项")
     audit_cmd.add_argument("--baseline", type=Path, help="对照上一次未过滤的审计 JSON")
@@ -530,6 +477,7 @@ def build_parser() -> argparse.ArgumentParser:
     commits = command("commits", "检查约定式提交标题")
     check_only(commits)
     as_json(commits)
+    commits.add_argument("--types", help="只允许逗号分隔的提交类型，默认不限制类型列表")
     source = commits.add_mutually_exclusive_group(required=True)
     source.add_argument("--base", help="检查基准到 HEAD 的非合并提交")
     source.add_argument("--message-file", type=Path, help="单条提交消息文件，仅读取标题做检查")
@@ -544,7 +492,8 @@ def run_audit(args: argparse.Namespace, root: Path, inv: Inventory, policy: dict
                       policy=policy, docs=dict(docs), files=files, lang=lang, arch=arch)
     data.update(tool_version=VERSION, policy=policy)
     evidence = baseline.load_json(args.evidence) if args.evidence else None
-    data["gates"] = gates.assess(root, inv, policy, evidence)
+    data["gates"] = gates.assess(root, inv, policy, evidence, evidence_commit=args.evidence_commit,
+                                 evidence_scope=args.evidence_scope)
     for gate in data["gates"]:
         if gate["result"] == "failed":
             data["issues"].append(baseline.gate_failure(gate["id"], lang))
@@ -561,7 +510,11 @@ def run_audit(args: argparse.Namespace, root: Path, inv: Inventory, policy: dict
     data["check_exit_code"] = status
     if args.changed_only:
         baseline.filter_changed(data)
-    if args.json:
+    for item in data["issues"]:
+        item.pop("_cycle_nodes", None)
+    if args.baseline_json:
+        print(baseline.compact(data))
+    elif args.json:
         print(json.dumps(data, ensure_ascii=False, indent=2))
     else:
         audit(data, lang)
@@ -572,7 +525,7 @@ def diagnostics(args: argparse.Namespace, root: Path) -> int:
     if args.mode == "doctor":
         data = doctor(root)
     else:
-        data = history.commits(root, args.base, read(args.message_file) if args.message_file else None)
+        data = history.commits(root, args.base, read(args.message_file) if args.message_file else None, args.types)
     data.update(schema_version=1, tool_version=VERSION)
     if args.json:
         print(json.dumps(data, ensure_ascii=False, indent=2))
@@ -585,6 +538,9 @@ def diagnostics(args: argparse.Namespace, root: Path) -> int:
 
 def validate(args: argparse.Namespace, parser: argparse.ArgumentParser) -> None:
     """子命令已限定可用参数，这里只校验参数之间的依赖。"""
+    if args.mode == "audit" and args.baseline_json and (
+            args.json or args.changed_only or args.base is not None or args.baseline or args.exceptions or args.evidence):
+        parser.error("--baseline-json 仅用于单次完整静态审计，不与报告、对照、例外或外部证据参数混用")
     if args.budget is not None and args.budget <= 0:
         parser.error("--budget 必须是正整数")
     if args.new_only and not (args.baseline and args.strict and args.check):
@@ -617,12 +573,14 @@ def resolve_lang(args: argparse.Namespace, root: Path) -> str:
     return detect_lang(root)
 
 
-def adapter_cycles(root: Path, inv: Inventory, docs: dict[str, str], changes: list[Change]) -> bool:
+def adapter_cycles(root: Path, docs: dict[str, str], changes: list[Change]) -> bool:
     overlay = {name: new.decode("utf-8-sig") for name, _, new in changes}
+    prior, _ = inspect_links(root, dict(docs))
+    known = {tuple(item["cycle"]) for item in prior if item["id"] == "ref.cycle"}
     findings, _ = inspect_links(root, {**docs, **overlay})
     blocked = False
     for item in findings:
-        if set(item.get("cycle", [])) & overlay.keys():
+        if item["id"] == "ref.cycle" and tuple(item["cycle"]) not in known:
             print("入口会引入循环导入：", " → ".join(map(code, item["cycle"])))
             blocked = True
     return blocked
@@ -647,6 +605,7 @@ def main(argv: list[str] | None = None) -> int:
     inv.update(tool_version=VERSION, schema_version=1)
     if args.mode == "scan":
         inv["architecture"] = architecture.analyze(root, inv, files=files)
+        inv["architecture"]["graph"].pop("cycle_groups", None)
         print(json.dumps(inv, indent=2, ensure_ascii=False))
         return 0
     lang = resolve_lang(args, root)
@@ -663,15 +622,14 @@ def main(argv: list[str] | None = None) -> int:
     if args.mode == "audit":
         return run_audit(args, root, inv, result, blocked, lang, docs, files)
     report(result, args.json, lang)
-    if args.mode == "adapt" and changes and adapter_cycles(root, inv, docs, changes):
+    if args.mode == "adapt" and changes and adapter_cycles(root, docs, changes):
         blocked = True
     if blocked and (args.check or args.write):
         if not args.json:
             print("规范检查未通过，本次未写入任何文件。", file=sys.stderr)
         return 3
     if args.write:
-        for rel, old, new in changes:
-            replace_file(root, rel, old, new)
+        for rel in publish(root, changes):
             print("已写入", rel)
     return int(bool(changes) and args.check)
 

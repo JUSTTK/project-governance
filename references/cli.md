@@ -19,7 +19,7 @@ python -X utf8 -B "<skill>/scripts/govern.py" commits . --base origin/main --che
 python -X utf8 -B "<skill>/scripts/govern.py" commits . --message-file "<消息文件>" --check
 ```
 
-仅在项目采用约定式提交时使用。两种来源互斥。前者检查本地基准之后 HEAD 可达的非合并提交，从最新开始按 1 编号。后者检查消息首行，适合 commit-msg 或准备好的 squash 消息。只检查 `type(scope)!: description` 的标题骨架，scope 和 ! 可省略。允许自定义类型。正文、破坏性变更说明、签名、平台规则由 [变更审查](change-management.md) 单独核对。输出数量和违规序号，不回显标题。空范围和违规遇到 --check 都退出 1。
+仅在项目采用约定式提交时使用。两种来源互斥。前者检查本地基准之后 HEAD 可达的非合并提交，从最新开始按 1 编号。后者检查消息首行，适合 commit-msg 或准备好的 squash 消息。只检查 `type(scope)!: description` 的标题骨架，scope 和 ! 可省略。默认允许自定义类型。可传入 `--types feat,fix,docs` 限制可用类型。历史与消息文件都使用第一物理行，`breaking_positions` 仅列出标题带 `!` 的有效提交序号。正文、破坏性变更说明、签名、平台规则由 [变更审查](change-management.md) 单独核对。输出数量、破坏性变更标记序号和违规序号，不回显标题。空范围和违规遇到 --check 都退出 1。
 
 ## 工作区比较
 
@@ -36,13 +36,18 @@ python -X utf8 -B "<skill>/scripts/govern.py" audit . --changed-only --strict --
 ## 对照报告和例外
 
 ```sh
+python -X utf8 -B "<skill>/scripts/govern.py" audit . --baseline-json
 python -X utf8 -B "<skill>/scripts/govern.py" audit . --baseline prior.json --json
 python -X utf8 -B "<skill>/scripts/govern.py" audit . --baseline prior.json --new-only --strict --check
 python -X utf8 -B "<skill>/scripts/govern.py" audit . --exceptions exceptions.json --strict --check
 python -X utf8 -B "<skill>/scripts/govern.py" audit . --lang en --check
 ```
 
-仅使用经审查、与本次范围和预算一致的完整 v2 报告作为基线。需要保存时由调用方显式留存 `audit --json` 输出，CLI 不更新基线。拒绝经过过滤的报告或旧版 v1 报告。对照依据是 issues 中的类别（`id`）、路径（`source`）、级别（`level`）与稳定语义键指纹，不受行号偏移或报告语言（`--lang auto|zh|en`）切换影响。相同指纹合并统计。comparison.absent 只表示本次未见，报告范围或工具升级也会影响差异。政策冲突和门禁等级需另外查看 policy、gates。
+先在可信版本上检查完整 `audit --json`，审阅每项发现。可保留该报告，也可在相同代码、`--scope` 和 `--budget` 下运行 `audit --baseline-json`，由调用方把输出存为受保护的 UTF-8 文件。该命令仅输出精简基线（`kind=project-governance.baseline`、版本、比较参数、问题与循环边指纹），不保存文件。它不与 `--json`、Git 对照、外部门禁、例外或已有基线混用。精简输出仍超过 1 MB 时，按模块重新采集并单独使用各模块的基线。
+
+`--baseline` 同时接受这两种格式。拒绝已过滤、未完整采集、范围或预算不同、策略或指纹版本不匹配的基线。`baseline_contract` 记录这些参数，`tool_version` 供追溯。1.x 生成的完整 v2 报告在范围和预算一致、无扫描缺口且不含旧环路时可继续使用。v1 报告或缺少循环边的旧报告需要在**原基准提交**用新工具重建并复核，避免直接把当前变更纳入基线。
+
+普通指纹使用 `id`、`source`、`level` 和稳定语义键，忽略行号和展示语言。`arch.cycle` 按[全部环内依赖边](architecture.md)比较。`comparison.absent` 按旧问题指纹统计，删边导致的分量变化也可能令旧指纹消失。政策冲突与门禁等级另外查看 `policy` 和 `gates`。
 
 默认对照只标 new 和 existing。只有显式 `--new-only --strict --check` 才允许已有普通复核提示通过。可放行类别限定为 context.bloat、context.multi_entry、context.budget、guardrail.review、native.frontmatter、test.unknown、ci.unknown、ref.unverified 和 arch.cycle。审批基线时核对实际配置，指纹不含原文，不能证明原配置未变。硬错误、规则复核或冲突、到期项、扫描不完整、新增风险和外部失败均不可借此放行。
 
@@ -60,3 +65,9 @@ python -X utf8 -B "<skill>/scripts/govern.py" audit . --lang en --check
 - 调用本地 Git 时隔离全局配置（`GIT_CONFIG_GLOBAL`），若在容器或跨用户环境中触发目录属主校验（`safe.directory`），CLI 会给出明确诊断而不回显原始错误流。
 - 退出码 0 表示命令正常完成，默认报告模式仍可能含风险。检查模式下 1 表示存在差异或检查失败，2 表示输入、读取或处理错误，3 表示规则阻断并优先于 1。处理错误写到标准错误流，不保证提供 JSON。
 - 升级后先预览 update。单来源摘要算法保持兼容，混合配置、测试扩展名、排除测试辅助脚本和目录索引可能导致预期漂移。按目录核对后再授权写入，回退时一并恢复对应版本的受管文档，避免手工改摘要。
+
+## 文件更新与恢复
+
+受管文档写入前按 UTF-8 编码后的最终大小检查，含 BOM 和原换行，单文件最多 1,000,000 字节。整批检查通过后先在目标目录暂存并同步全部内容，发布前再次检查并发修改。已有文件用原子替换，新文件使用不可覆盖的硬链接创建，Windows 还支持不可覆盖的重命名。无法安全创建时返回 2。
+
+每个文件独立发布。发布中途失败时，按已写入的路径和工作区差异检查进度，保留他人并发修改，重新预览剩余文件后按授权继续。不要把多文件更新当成单个事务。

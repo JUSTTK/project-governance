@@ -6,11 +6,12 @@ from typing import Any
 
 from inventory import safe_read
 
-VERSION = "1.0.0"
+VERSION = "2.0.0"
 HERE = Path(__file__).resolve().parents[1]
 FILES = ["SKILL.md", "LICENSE", "agents/openai.yaml",
-         *(f"scripts/{name}.py" for name in ("govern", "architecture", "context_audit", "inventory", "rules",
-                                             "baseline", "gates", "history", "messages", "release")),
+         *(f"scripts/{name}.py" for name in (
+             "govern", "filesystem", "findings", "yaml_text", "graph", "architecture", "context_audit",
+             "inventory", "rules", "baseline", "gates", "history", "messages", "release")),
          *(f"references/{name}.md" for name in ("adapters", "audit", "conflicts", "practices", "stacks", "workflow",
                                                "architecture", "testing", "reliability", "change-management",
                                                "quality-gates", "cli")),

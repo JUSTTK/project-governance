@@ -9,11 +9,13 @@ try:
     architecture = import_module("architecture")
     baseline = import_module("baseline")
     context_audit = import_module("context_audit")
+    filesystem = import_module("filesystem")
     govern = import_module("govern")
     gates = import_module("gates")
     history = import_module("history")
     inventory = import_module("inventory")
     messages = import_module("messages")
+    release = import_module("release")
     rules = import_module("rules")
 finally:
     sys.path.pop(0)

@@ -42,6 +42,28 @@ class RuleTests(unittest.TestCase):
                     data = self.compare(primary, candidate)
                     self.assertEqual([(f["key"], f["kind"]) for f in data["findings"]], [(key, kind)])
 
+    def test_modality_is_local_to_the_sentence(self):
+        for first, second in (("必须使用 pnpm。", "建议小步提交。"), ("Use pnpm.", "Prefer small changes.")):
+            for sep in (" ", "\n"):
+                for a, b in ((first, second), (second, first)):
+                    self.assertEqual(self.compare(a + sep + b, "Use npm.")["counts"]["conflict"], 1)
+        self.assertEqual(self.compare("If migrating, use pnpm.", "Use npm.")["counts"]["review"], 1)
+        self.assertEqual(self.compare("Prefer pnpm. Use pnpm.", "Use npm.")["counts"]["conflict"], 1)
+
+    def test_comparison_budget_is_scoped(self):
+        independent = [rules.Rule("package-manager", "npm", "AGENTS.md", 1, f"m{n}") for n in range(1001)]
+        self.assertFalse(list(rules.relevant_pairs(independent)))
+        same = [rules.Rule("package-manager", "npm", "AGENTS.md", n, ".", weak=True) for n in range(1001)]
+        with self.assertRaises(ValueError):
+            list(rules.relevant_pairs(same))
+
+    def test_duplicate_locations_are_bounded(self):
+        data = self.compare("Use npm.\n" * 60, "Use pnpm.")
+        self.assertLess(len(json.dumps(data, indent=2)), 100000)
+        self.assertEqual(len(data["rules"]), 61)
+        self.assertGreater(data["counts"]["conflict"], 0)
+        self.assertEqual(data["counts"]["duplicate"], 1)
+
     def test_signing_synonyms(self):
         groups = {
             "required": (

@@ -10,9 +10,9 @@ from tempfile import TemporaryDirectory
 from unittest import mock
 
 if __package__:
-    from .skill_modules import SCRIPTS, govern, inventory
+    from .skill_modules import SCRIPTS, baseline, govern, inventory
 else:
-    from skill_modules import SCRIPTS, govern, inventory
+    from skill_modules import SCRIPTS, baseline, govern, inventory
 
 ENTRY = SCRIPTS / "govern.py"
 
@@ -38,6 +38,67 @@ class AuditCases(unittest.TestCase):
 
     def audit(self, *opts, rc=0):
         return json.loads(self.cli("audit", "--json", *opts, rc=rc))
+
+    def test_compact_and_full_baseline_contract(self):
+        self.file("AGENTS.md", "Use npm.\n" * 60)
+        self.file("pyproject.toml", "[project]")
+        self.file("tests/test_a.py", "def test_ok(): pass")
+        self.file(".github/workflows/ci.yml", "name: Demo")
+        self.file("sub/.keep")
+        full = self.cli("audit", "--budget", "12", "--json")
+        slim = self.cli("audit", "--budget", "12", "--baseline-json")
+        self.assertLess(len(slim), len(full))
+        self.assertNotIn("policy", json.loads(slim))
+        self.assertLess(len(full.encode()), 1_000_000)
+        for contents in (full, slim):
+            prior = self.file("prior.json", contents)
+            flags = ("--check", "--strict", "--new-only", "--baseline", str(prior))
+            self.assertEqual(self.audit(*flags, "--budget", "12")["comparison"]["new"], 0)
+            self.cli("audit", *flags, "--budget", "1", rc=2)
+            self.cli("audit", *flags, "--budget", "12", "--scope", "sub", rc=2)
+        for field, value in (("analysis_complete", False), ("policy_version", 2), ("fingerprint_version", 9)):
+            invalid = json.loads(slim)
+            invalid["baseline_contract"][field] = value
+            self.file("prior.json", json.dumps(invalid))
+            self.cli("audit", *flags, "--budget", "12", rc=2)
+        self.cli("audit", "--baseline-json", "--json", rc=2)
+        self.file("broken.py", "def broken(")
+        self.cli("audit", "--baseline-json", rc=2)
+
+    def test_invalid_baseline_is_never_a_pass(self):
+        self.file("AGENTS.md", "Sample")
+        report = self.audit()
+        contract = report["baseline_contract"]
+        legacy = dict(report)
+        del legacy["baseline_contract"]
+        self.assertEqual(baseline.previous(legacy, contract), {item["fingerprint"] for item in report["issues"]})
+        for problem in ({"id": []}, {"id": "arch.incomplete"}, {"id": "arch.cycle"}, {"id": "test.unknown"}):
+            with self.assertRaises(ValueError):
+                baseline.previous(dict(legacy, issues=[problem]), contract)
+        with mock.patch.object(baseline, "MAX_BYTES", 40), self.assertRaises(ValueError):
+            baseline.compact(report)
+        invalid = dict(report, issues=[{"id": "arch.cycle", "fingerprint": "a" * 64}])
+        with self.assertRaises(ValueError):
+            baseline.annotate(report, invalid)
+
+    def test_cycle_reduction_with_compact_baseline(self):
+        self.file("AGENTS.md", "App")
+        self.file("pyproject.toml", "[project]")
+        self.file("tests/test_a.py", "def test_ok(): pass")
+        self.file(".github/workflows/ci.yml", "name: Demo")
+        self.file("a.py", "import b, c")
+        self.file("b.py", "import a, c")
+        self.file("c.py", "import a")
+        path = self.file("base.json", self.cli("audit", "--baseline-json"))
+        self.file("b.py", "import a")
+        opts = ("--check", "--strict", "--new-only", "--baseline", str(path))
+        result = self.audit(*opts)
+        self.assertEqual(result["comparison"]["new"], 0)
+        self.assertEqual(result["issues"][0]["new_edge_count"], 0)
+        self.file("c.py", "import a, b")
+        result = self.audit(*opts, rc=1)
+        self.assertEqual(result["issues"][0]["new_edges"], [["c.py", "b.py"]])
+        self.assertIn("→", self.cli("audit", *opts, rc=1))
 
     def test_governance_and_env_examples(self):
         self.file(".github/CODEOWNERS", "* @core\n")
@@ -138,6 +199,27 @@ class AuditCases(unittest.TestCase):
         self.file(".claude/rules/ui/input.md", "---\npaths:\n  - src/ui/**\n---\nbody\n")
         data2 = self.audit()
         self.assertFalse([i for i in data2["issues"] if i["id"] == "native.frontmatter"])
+
+    def test_empty_native_values(self):
+        for rel, field in ((".cursor/rules/page.mdc", "description: "),
+                           (".github/instructions/web.instructions.md", 'applyTo: ""'),
+                           (".claude/rules/lib.md", "paths: [] # empty")):
+            self.file(rel, f"---\n{field}\n---\n")
+        self.assertEqual(len([i for i in self.audit()["issues"] if i["id"] == "native.frontmatter"]), 3)
+        self.file(".cursor/rules/page.mdc", "---\nalwaysApply: false\n---\n")
+        self.file(".github/instructions/web.instructions.md", "---\napplyTo: 'src/ #x/**' # pattern\n---\n")
+        self.file(".claude/rules/lib.md", "---\npaths:\n  - ''\n  - # blank\n---\n")
+        self.assertEqual([i["source"] for i in self.audit()["issues"] if i["id"] == "native.frontmatter"],
+                         [".claude/rules/lib.md"])
+
+    def test_adapter_reachable_cycle(self):
+        self.file("AGENTS.md", "@docs/one.md")
+        self.file("docs/one.md", "@two.md")
+        self.file("docs/two.md", "@one.md")
+        self.audit("--check")
+        self.cli("adapt", "--targets", "claude,gemini", "--write", rc=3)
+        for target in ("CLAUDE.md", "GEMINI.md"):
+            self.assertFalse((self.root / target).exists())
 
     def test_import_check(self):
         self.file("CLAUDE.md", "@./AGENTS.md")

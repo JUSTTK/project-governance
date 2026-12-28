@@ -135,7 +135,7 @@ $project-governance 扫描当前项目，找出已有规范、提交与安全供
 从项目根目录运行 `audit . --scope <相对工作目录> --json`。区分“文件存在”“按默认规则可能加载”“当前宿主已确认加载”。只有最后一项能说明真实会话的行为。
 
 - **Codex 目录链与预算**：逐级检查默认文件名，每层优先非空 `AGENTS.override.md`。查看 `context.selected`、`shadowed`、`bytes` 和 `budget`。同时检查根指令非空行数是否超过建议上限（250 行，`context.bloat`）以避免注意力稀释。
-- **导入与本地链接**：从 `CLAUDE.md`、`GEMINI.md` 出发跟踪独占一行的本地 `@路径.md`（最多深入 16 层、额外读取 200 份文件），跳过代码围栏、行内代码和注释。普通 Markdown 互链不算循环导入；非 Markdown 本地路径链接也会验活。新建适配入口若形成可检测的循环，整批写入前阻断。
+- **导入与本地链接**：从 `CLAUDE.md`、`GEMINI.md` 出发跟踪独占一行的本地 `@路径.md`（最多深入 16 层、额外读取 200 份文件），跳过代码围栏、行内代码和注释。普通 Markdown 互链不算循环导入；非 Markdown 本地路径链接也会验活。新建适配入口若引入可检测的循环，整批写入前阻断，包括让已有文档间的环路首次可达。规则头的空字符串、空列表和单独注释不能作为有效元数据，Cursor 的 `alwaysApply: false` 是有效的布尔声明。
 - **多入口漂移检测**：若存在根 `AGENTS.md`，而 `CLAUDE.md`、`GEMINI.md` 或 `.github/copilot-instructions.md` 维护较长独立正文且未引用 `AGENTS.md`，`audit` 会触发 `context.multi_entry` 复核提示。
 - **原生规则与 frontmatter 校验**：`native_rules` 单独列出根 `.claude/CLAUDE.md`、`.claude/rules/**/*.md`、`.github/instructions/**/*.instructions.md`、`.cursor/rules/**/*.mdc` 和 `.windsurf/rules/**/*.md`。脚本在不输出正文的前提下校验 `.mdc`（`description`/`globs`/`alwaysApply`）、`.instructions.md`（`applyTo`）和 `.claude/rules/*.md`（frontmatter 闭合与 `paths`），避免路径规则静默失效。
 - **项目级 Agent 确定性护栏与 MCP**：`governance.agent_guardrails` 仅索引项目根 `.claude/settings.json`、`.cursor/hooks.json`、`.mcp.json`、`.vscode/mcp.json`、`.codex/config.toml`、`.gemini/settings.json` 的存在性并触发 `guardrail.review`（绝不输出内容或凭据）。由 Agent 在人工审计时核对：是否通过 `PreToolUse`/`PostToolUse`/`Stop` 等钩子强制执行格式、测试或危险命令拦截，是否存在过宽权限放通或未经评审的外部 MCP 工具。不要把个人设置上传到报告中。

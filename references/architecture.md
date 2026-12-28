@@ -14,6 +14,14 @@
 | `boundaries` / `layer_clues` | `internal/`、`exports`、`__all__` 是否真的被消费方遵守 | **严禁仅凭目录名（如 `domain/`）就给项目贴 DDD/六边形标签** |
 | `ARCHITECTURE.md` / `docs/adr/` | 既有架构决策、明确放弃的方案（trade-offs）及适用前提 | 文档可能过期，须用真实调用链和反例校验 |
 
+### 依赖图与门禁
+
+Python 和 JS/TS 同时保留文件与模块视图，Go 按包分析。对每个视图独立求强连通分量，每个非平凡分量报告一个 `arch.cycle`。`view` 表示视图，`cycle` 只给出代表路径。同一真实耦合可能同时影响两个视图。对照基线时按视图与有向边的稳定指纹比较所有环内边。原分量中新增一条环内边也会标记为新问题，仅删除旧边不会触发新增阻断。`new_edge_count` 记录数量，`new_edges` 最多展示 20 条。
+
+`graph.cycles` 最多展示 20 组，`cycle_group_count` 给出完整组数。`display_truncated` 只反映展示限制。扫描最多处理 2,000 个源文件和 20,000 条去重依赖边，按语言分配文件预算。`files_analyzed` 统计成功分析的文件，`files_skipped` 为 `files_failed` 与 `files_budget_skipped` 之和。预算耗尽导致跳过、读入或解析失败、依赖边超限都会标记 `incomplete`，产生不可豁免的 `arch.incomplete`，严格检查将失败。
+
+`resolution` 分列已确认依赖、推断依赖和未解析的相对引用计数。动态导入、运行时注入、框架别名和自定义加载器仍需结合真实构建配置复核。完整采集只说明在既定静态分析范围内未遇到上述采集缺口。
+
 归纳项目架构思想时，只写代码或 ADR 可证实的结论，按五项输出：**运行形态**（CLI/Web API/Worker/前端/SDK/Monorepo）、**实际依赖方向与稳定内核**、**核心抽象与扩展点**、**状态/数据与错误流向**、**已确认的刻意权衡及反例**。长篇背景留在 `ARCHITECTURE.md` 或 ADR；写入 `AGENTS.md` 的仅限精简导航、依赖方向与核心不变量。
 
 ## 二、架构选型与渐进演进建议

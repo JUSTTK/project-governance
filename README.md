@@ -2,322 +2,290 @@
 
 # project-governance
 
-**让编码 Agent 动手前先读懂项目规矩 · 零依赖 · 默认只读 · 跨 7 大 Agent 复用**
+**让编码 Agent 共用项目规范，审查每次变更引入的新问题。**
 
-*Give coding agents deterministic repository rules, conflict-checked governance docs, and evidence-graded quality audits — zero dependencies, read-only by default.*
+Share repository rules across coding agents and check what changed since your last review.
 
 <p>
   <a href="https://github.com/JUSTTK/project-governance/actions/workflows/ci.yml"><img src="https://github.com/JUSTTK/project-governance/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
   <img src="https://img.shields.io/badge/Python-3.10%2B-3776AB?logo=python&logoColor=white" alt="Python 3.10+" />
-  <img src="https://img.shields.io/badge/dependencies-stdlib%20only-2EA043" alt="Zero Dependencies" />
-  <img src="https://img.shields.io/badge/agents-7%20supported-6E40C9" alt="7 Coding Agents" />
-  <img src="https://img.shields.io/badge/stacks-9%20languages-0969DA" alt="9 Tech Stacks" />
+  <img src="https://img.shields.io/badge/dependencies-stdlib%20only-2EA043" alt="Python standard library" />
+  <img src="https://img.shields.io/badge/agents-7%20adapters-6E40C9" alt="7 Coding Agents" />
+  <img src="https://img.shields.io/badge/stacks-9%20stacks-0969DA" alt="9 Tech Stacks" />
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue" alt="MIT License" /></a>
 </p>
 
-<p>
-  <strong><a href="#简体中文">简体中文</a></strong> · <strong><a href="#english">English</a></strong>
-</p>
-
-<p>
-  <a href="SKILL.md">Skill 入口</a> ·
-  <a href="references/usage.html">离线交互手册</a> ·
-  <a href="references/adapters.md">多 Agent 适配</a> ·
-  <a href="references/cli.md">CLI 与 Schema 契约</a> ·
-  <a href="references/quality-gates.md">门禁证据等级</a> ·
-  <a href="SECURITY.md">安全策略</a> ·
-  <a href="CHANGELOG.md">变更记录</a>
-</p>
+[简体中文](#简体中文) · [English](#english) · [Skill](SKILL.md) · [离线交互手册 / Offline guide](references/usage.html) · [Changelog](CHANGELOG.md) · [Security](SECURITY.md)
 
 </div>
 
----
-
-```mermaid
-flowchart LR
-    A["1. 只读扫描<br/>scan / audit"] --> B["2. 冲突与门禁初筛<br/>conflicts / L0-L4 gates"]
-    B --> C{"3. 预览确认<br/>--adopt / --write"}
-    C -->|受管区原子写入| D["4. 单一真源<br/>AGENTS.md · CONSTRAINTS.md"]
-    D --> E["5. 多 Agent 复用<br/>Codex · Claude · Gemini · Copilot · Cursor · Windsurf · OpenCode"]
-    D --> F["6. CI / 增量棘轮<br/>--base · --baseline · --new-only"]
-```
-
----
-
 ## 简体中文
 
-> [!IMPORTANT]
-> **默认只读与职责边界**：本 Skill 负责维护规范文档（`AGENTS.md`、`CONSTRAINTS.md` 与多宿主入口）以及静态审计/冲突检查，让 Agent 明确规矩、跑对测试、不弱化既有断言。它**不会**自动安装或修改 Git Hooks、CI 或项目依赖，也**不会**在 `git commit` 时自动拦截；需与项目自身的 Hooks、CI 和 `CODEOWNERS` 配合形成强门禁闭环。
+**v2.0.0** 用于接手已有项目、维护团队规范和检查变更。它从仓库中提取可定位的证据，预览 `AGENTS.md` 与 `CONSTRAINTS.md` 的更新，并能在 CI 中按已审核的基线检查新增问题。
 
-### ✨ 核心亮点
+[首次使用](#首次使用) · [维护规范](#维护规范) · [增量审查](#增量审查) · [报告与退出码](#报告与退出码) · [升级与开发](#升级与开发)
 
-| 能力 | 说明 |
-| --- | --- |
-| 🔒 **默认只读与零泄露** | 显式传入 `--write` 才落盘，同目录原子替换并校验并发改动；拦截路径穿越、符号/硬链接与 Windows 联接点；报告只输出摘要，绝不回显 `.env`、脚本正文或护栏原文 |
-| ⚡ **零第三方依赖** | 命令行工具仅依赖 Python 3.10+ 标准库，无需联网或装包，扫描与审计阶段严禁执行或导入目标仓库代码 |
-| 🛡️ **证据分级与增量棘轮** | 将七类质量门禁按 **L0 未识别 → L1 声明 → L2 静态配置/CI → L3 外部执行 → L4 平台强制** 分级；v2 问题指纹不受行号偏移与 `--lang` 切换影响，支持 `--baseline --new-only` 渐进治理存量 |
-| 🧩 **多 Agent 单一真源** | 统一维护根目录 `AGENTS.md` 与 `CONSTRAINTS.md`，按需为 Codex、Claude Code、Gemini CLI、GitHub Copilot、Cursor、Windsurf、OpenCode 生成或复用精简入口，并检测循环导入与 frontmatter 异常 |
-| 🌐 **全链路中英双语** | 支持 Vue、React、Go、Java、Kotlin、Rust、C、C++、Python 及混合 Monorepo；受管模板、审计报告与冲突报告均支持 `--lang auto\|zh\|en` |
-| 🧭 **六大 CI 与静态架构图** | 静态识别 6 大 CI 平台（GitHub Actions / GitLab / CircleCI / Azure / Bitbucket / Jenkinsfile）门禁线索，并采集契约、工作区、边界与 Python/JS-TS/Go 模块级依赖图及循环依赖，支撑架构思想提取与渐进演进选型 |
+| 想做什么 | 命令 | 详细说明 |
+| --- | --- | --- |
+| 了解项目和质量风险 | `scan`、`audit` | [审计报告](references/audit.md) · [证据等级](references/quality-gates.md) |
+| 检查规则并维护根文档 | `conflicts`、`generate`、`update` | [冲突判定](references/conflicts.md) · [维护流程](references/workflow.md) |
+| 接入其他客户端或排查安装差异 | `adapt`、`doctor` | [客户端适配](references/adapters.md) · [副本诊断](references/cli.md) |
+| 检查提交标题 | `commits` | [提交与发布](references/change-management.md) |
 
-### 🚀 快速开始
+### 首次使用
 
-#### 1. 安装 Skill（以 Codex 项目级为例）
+CLI 使用 **Python 3.10+** 标准库。扫描和审计不会执行或导入目标项目代码。检查 Git 历史和工作区差异还需要本地 Git。Skill 不会安装钩子、修改项目 CI、提交代码或自行保存报告。
 
-在**目标仓库根目录**执行（若已安装同名 Skill，先核对版本避免重复副本）：
+#### 安装
+
+以下示例使用 Codex 项目级安装。除“升级与开发”一节外，均在**目标仓库根目录**运行。已有可信副本时直接使用其路径。首次安装可任选一种方式。
+
+- 将可信安装包解压到 `.agents/skills/`，确认入口为 `.agents/skills/project-governance/SKILL.md`。保留文件夹内的脚本和参考文档。
+- 需要从源码安装时，可在目标仓库运行以下命令。它会创建本地副本，内容随远程默认分支变化。
 
 ```sh
 git clone https://github.com/JUSTTK/project-governance.git .agents/skills/project-governance
 ```
 
-> [!TIP]
-> 也可以下载仓库 ZIP 并解压为 `project-governance/`（确保 `SKILL.md` 位于目录顶层）。打开本地 [references/usage.html](references/usage.html) 即可离线使用交互式命令生成器与 7 个客户端的提示词模板；其余客户端安装路径见 [适配说明](references/adapters.md)。
+#### 第一次只读审计
 
-#### 2. 在 Agent 会话中只读起步
-
-```text
-$project-governance 扫描当前项目，检查代码规范、测试有效性、提交与安全供应链门禁。
-列出冲突、重复、过期例外、缺失项及证据路径，预览需要补充的规范。
-只在对话里展示，不修改文件。
-```
-
-#### 3. 或直接运行命令行（全部只读）
-
-```sh
-python -X utf8 -B ".agents/skills/project-governance/scripts/govern.py" scan .
-python -X utf8 -B ".agents/skills/project-governance/scripts/govern.py" audit . --scope . --json --check
-python -X utf8 -B ".agents/skills/project-governance/scripts/govern.py" conflicts . --check --json
-python -X utf8 -B ".agents/skills/project-governance/scripts/govern.py" generate . --only agents --lang auto
-python -X utf8 -B ".agents/skills/project-governance/scripts/govern.py" update . --only agents --adopt
-```
-
-### 🧰 命令一览
-
-| 命令 | 核心能力 | 常用参数 |
-| --- | --- | --- |
-| `scan` | 扫描模块、9 类技术栈、构建清单、测试、CI/配置摘要、治理安全资产与静态架构依赖图（JSON） | 只读 |
-| `audit` | 静态审计指令加载链、行数膨胀、多入口漂移、frontmatter、失效链接、CI/受管区漂移、过期规则与门禁等级 | `--scope` `--budget` `--lang` `--json` `--check` `--strict` `--base` `--changed-only` `--baseline` `--new-only` `--exceptions` `--evidence` |
-| `conflicts` | 比对现有规范或候选草案，输出阻断/复核/重复项、过期规则与未匹配行 | `--candidate` `--target` `--lang` `--json` `--check` `--strict` |
-| `generate` | 预览或生成 `AGENTS.md`、`CONSTRAINTS.md`（缺失可新建，纯手写默认跳过） | `--only` `--lang` `--adopt` `--write` `--check` `--strict` |
-| `update` | 仅刷新已有文档中的自动维护区，严格保留区块外手写正文（缺失文件跳过） | `--only` `--lang` `--adopt` `--write` `--check` `--strict` |
-| `adapt` | 为指定 Agent 复用根 `AGENTS.md` 或补齐缺失入口，写入前拦截循环导入 | `--targets` `--lang` `--write` `--check` `--strict` |
-| `commits` | 按本地 Git 范围或消息文件校验约定式提交标题，只输出数量与违规序号 | `--base` `--message-file` `--json` `--check` |
-| `doctor` | 只读核对运行版本与目标安装目录的必需文件，识别缺件与副本漂移 | `--json` `--check` |
-
-### 🔍 变更审查与增量门禁
-
-默认审计不依赖 Git；显式指定 Git 基准时仅读取本机 Git 对象，不执行仓库钩子或过滤器。
-
-```sh
-python -X utf8 -B scripts/govern.py --version
-python -X utf8 -B scripts/govern.py doctor . --check
-python -X utf8 -B scripts/govern.py audit . --changed-only --json
-python -X utf8 -B scripts/govern.py audit . --base origin/main --check
-python -X utf8 -B scripts/govern.py commits . --base origin/main --check
-```
-
-- **基线棘轮**：先人工复核存量并保存 `audit --json`（v2 Schema，见 [audit.schema.json](references/audit.schema.json)），再用 `--baseline prior.json --new-only --strict --check` 严格拦截新增问题，同时放行已备案的普通复核项。
-- **限期例外**：通过 `--exceptions` 为逐条问题提供 `owner`、`expires`（`YYYY-MM-DD`）与 `reason`，硬错误和规范冲突不可豁免。
-- **外部门禁证据**：静态分析最高给到 **L2**；接入可信的 `--evidence` 后可记录 **L3（已执行）** / **L4（已强制）**，且外部 `failed` 记录在 `--check` 下直接阻断。详见 [CLI 与版本契约](references/cli.md) 和 [门禁证据等级](references/quality-gates.md)。
-
-<details>
-<summary><strong>写入控制、检查边界与退出码说明（点击展开）</strong></summary>
-
-#### 如何控制写入
-
-| 意图 | 参数组合 |
-| --- | --- |
-| 只预览计划，跳过纯手写规范 | 默认（无写入参数） |
-| 写入允许的改动，仍跳过纯手写规范 | `--write` |
-| 保留手写正文，预览在文末追加受管区 | `--adopt` |
-| 保留手写正文，在文末追加受管区并保存 | `--adopt --write` |
-
-> 仅 `generate` 和 `update` 支持 `--adopt`；已有受管区时只刷新原区。详见 [维护流程](references/workflow.md)。
-
-#### 退出码契约
-
-| 退出码 | 含义 |
-| --- | --- |
-| `0` | 命令正常完成（默认预览模式含提示仍返回 `0`） |
-| `1` | `--check` 模式下存在待写差异、失效本地链接、循环导入、CI/受管区漂移、摘要异常或外部失败 |
-| `2` | 参数错误、文件不可读、路径安全拦截、基线/例外格式不合法或 Git 读取错误 |
-| `3` | 存在规范阻断冲突（或 `--strict` 下的待复核差异、已过期 `pg-rule`、未匹配候选行），优先级高于 `1` |
-
-#### 诊断项目指令加载
+在 Codex 会话中输入下面的提示，或直接运行后面的 CLI 命令。其他客户端的调用方式见[多 Agent 适配](references/adapters.md)。本地打开 [usage.html](references/usage.html) 可以离线试配参数和复制提示。
 
 ```text
-$project-governance 请从根目录分析我当前工作目录的规则加载顺序。
-列出被同级文件遮盖的规则、超出预算或行数过长的文件、原生规则 frontmatter 异常和循环导入。
-把推断和客户端已验证的结果分开，只读报告。
+$project-governance 只读审查这个仓库。列出冲突和过期规则，标明哪些测试与 CI 门禁
+只有静态配置依据，并给出证据路径和下一步验证方法。只在对话中展示，不写文件。
 ```
 
-`audit . --scope src --json` 中的 `--scope` 仅改变 Codex 项目指令链的估算目录（默认预算 `32768` 字节，可用 `--budget` 覆盖），其余全仓检查保持不变。详见 [质量审计清单](references/audit.md) 与 [技术栈检查表](references/stacks.md)。
+```sh
+python -X utf8 -B .agents/skills/project-governance/scripts/govern.py --version
+python -X utf8 -B .agents/skills/project-governance/scripts/govern.py scan .
+python -X utf8 -B .agents/skills/project-governance/scripts/govern.py audit . --scope . --check
+```
 
-</details>
+`scan` 列出模块、技术栈、测试文件和依赖图。`audit` 默认输出中文报告，加 `--lang en` 切换英文，加 `--json` 获取结构化结果。`--scope src` 只改变 Codex 指令链的估算起点，其余检查仍覆盖整个仓库。默认指令预算为 32,768 字节。
 
-<details>
-<summary><strong>本地开发、回归测试与行为评估（点击展开）</strong></summary>
+可识别 Vue、React、Go、Java、Kotlin、Rust、C、C++、Python 及混合项目。报告分别列出测试、Lint、类型、架构、安全、提交和所有权七项门禁的证据。
 
-在本仓库根目录运行（零第三方依赖；增量测试在临时目录隔离使用 Git）：
+### 维护规范
+
+先检查冲突，再预览两份根文档。`AGENTS.md` 指向项目入口和适用规则，`CONSTRAINTS.md` 记录质量约束、验收方法和例外。
 
 ```sh
-python -X utf8 -B -m unittest discover -s tests -v
+python -X utf8 -B .agents/skills/project-governance/scripts/govern.py conflicts . --check
+python -X utf8 -B .agents/skills/project-governance/scripts/govern.py generate . --lang auto
+```
+
+**确认预览后再写入**。下面第一条命令会创建缺失文档或刷新受管区，第二条只检查是否还存在待更新内容。
+
+```sh
+python -X utf8 -B .agents/skills/project-governance/scripts/govern.py generate . --lang auto --write
+python -X utf8 -B .agents/skills/project-governance/scripts/govern.py update . --check
+```
+
+| 目标 | 操作 |
+| --- | --- |
+| 保留纯手写文档 | 默认跳过。要在文末追加受管区，先预览 `update . --only agents --adopt`，确认后对同一命令加 `--write` |
+| 评审草案 | `conflicts . --candidate draft.md --target src/AGENTS.md --check` 按实际目标目录比对，不合入草案 |
+| 复用根规范 | Codex、Cursor、Windsurf、OpenCode 复用 `AGENTS.md`，实际加载顺序按客户端核实 |
+| 补齐缺失入口 | 根规范非空后预览 `adapt . --targets claude,gemini,copilot`，确认后加 `--write`，分别面向 Claude Code、Gemini CLI、GitHub Copilot |
+
+写入前整批预检和暂存，逐文件原子发布。中途失败时先核对已写路径和实际差异，再预览剩余操作。参阅[维护流程](references/workflow.md)和[冲突判定](references/conflicts.md)。
+
+### 增量审查
+
+**本次改了什么？** `--base` 读取本地 Git 基准，`audit` 比较该提交与当前工作区，含未提交改动。`--changed-only` 聚焦展示变更范围并保留阻断项，单独使用时基准为 `HEAD`。`commits` 只检查基准至 `HEAD` 的非合并提交。以下示例要求本地已存在 `origin/main`。
+
+```sh
+python -X utf8 -B .agents/skills/project-governance/scripts/govern.py audit . --base origin/main --changed-only --json --check
+python -X utf8 -B .agents/skills/project-governance/scripts/govern.py commits . --base origin/main --check
+```
+
+采用约定式提交的项目也可用 `commits . --message-file message.txt --check` 校验拟提交消息的第一行。`--types feat,fix,docs` 可限制类型，`breaking_positions` 标出有效标题中含 `!` 的位置。
+
+**哪些问题是新增的？** `--baseline` 比较审核过的问题指纹。以下两步在不同版本上进行。
+
+1. 在可信基准提交上运行 `audit . --json` 并审核发现。对同一份代码运行下面的命令，将标准输出以 UTF-8 保存为受保护的 `prior.json`。精简基线包含比较参数和指纹。基线输入上限为 1 MB，CLI 仅输出到终端。
+
+```sh
+python -X utf8 -B .agents/skills/project-governance/scripts/govern.py audit . --baseline-json
+```
+
+2. 在待审版本上使用相同的 `--scope` 和 `--budget`，从可信位置读取该文件。仅已记录且允许放行的普通复核项可以通过。不要用待审变更自己生成的基线批准它。
+
+```sh
+python -X utf8 -B .agents/skills/project-governance/scripts/govern.py audit . --baseline prior.json --new-only --strict --check
+```
+
+### 报告与退出码
+
+| 先看什么 | 如何判断 |
+| --- | --- |
+| `issues` 与 `policy` | 按来源定位问题和冲突。`--strict` 配合 `--check` 将待复核项也纳入阻断。`--exceptions` 仅适用于允许豁免的复核项，需记录指纹、负责人、到期日和理由 |
+| `architecture.graph` | Python、JS/TS 和 Go 按全部环内边比较。采集上限为 2,000 个文件和 20,000 条去重依赖边。`cycles` 最多展示 20 组代表路径。`arch.incomplete` 表示采集有缺口，严格检查失败，不能据此排除环路 |
+| `gates` | L0 未识别，L1 有声明，L2 有配置或 CI 调用线索。L3 执行记录和 L4 强制执行记录来自外部，结果单看 `result`。`failed` 会阻断检查 |
+
+例如，基线已有 A ↔ B 和 A ↔ C，本次加入 B → C。即使报告仍展示 A → B → A，`new_edges` 也会列出新增边。详见[架构分析](references/architecture.md)与[质量审计](references/audit.md)。
+
+使用 [v2 外部证据](references/quality-gates.md)时，向 `audit . --check` 传入 `--evidence evidence.json --evidence-commit "<完整提交号>" --evidence-scope apps/web`。提交号应从可信流水线独立取得，目录默认 `.`。CLI 核对提交、目录和 UTC 有效期，平台身份、工作区是否匹配及实际强制状态仍需复核。v1 证据无这些绑定，不能与绑定参数混用。
+
+| 退出码 | 在检查模式中的含义 |
+| --- | --- |
+| `0` | 检查通过。未加 `--check` 的报告即使有发现也可能返回 0 |
+| `1` | 存在待写差异或检查失败。提交范围为空也会返回 1 |
+| `2` | 参数、输入、读取或处理错误。先查看标准错误 |
+| `3` | 规则阻断，优先于 1。写入模式下也会阻断有冲突的计划 |
+
+### 升级与开发
+
+工具版本 `2.0.0` 沿用[审计 Schema v2](references/audit.schema.json)。**对于 Schema v1 报告或缺少环内边的旧环路报告，请在原基准提交上重建基线**，并用新指纹复核相关例外。工具 1.x 生成的完整 v2 报告若不含旧环路，且范围、预算一致、采集完整，仍可沿用。保留旧副本和手写内容，先预览 `update`。参阅[兼容说明](references/cli.md)。
+
+以下命令仅在**可信的 Skill 源码仓库根目录**运行。先将 `../app` 换成目标仓库路径。`doctor` 对照发布清单检查指定副本，不导入或同步该副本。在源码目录使用 `doctor .` 只能检查本份源码。
+
+```sh
+python -X utf8 -B scripts/govern.py doctor ../app/.agents/skills/project-governance --check --json
 python -X utf8 -B tests/run_checks.py
-python -X utf8 -B scripts/govern.py audit . --scope . --check
+python -X utf8 -B scripts/govern.py audit . --scope . --strict --check
 ```
 
-- CI 验收入口 [tests/run_checks.py](tests/run_checks.py) 会拒绝空测试集与任何跳过的用例，并核对 `SKILL.md` 50 行上限、全部本地链接与文档 CLI 示例。
-- GitHub Actions 矩阵覆盖 Ubuntu / Windows × Python 3.10 / 3.12 / 3.15，另独立运行哈希锁定的 Ruff、Mypy 与非阻断覆盖率报告，由 Dependabot 定期追踪工具更新。
-- 真实 Agent 会话行为评估请按 [设计与评估方法](references/practices.md) 执行 G1–G19，并使用 [离线评分器](evals/README.md) 汇总脱敏记录。
+- [CI](.github/workflows/ci.yml) 在 Ubuntu 和 Windows 上测试 Python 3.10、3.12、3.15，拒绝空测试集和跳过项。另运行 Ruff、Mypy，要求脚本行覆盖率 ≥90%，PR 和合并队列变更行覆盖率 ≥95%，分支覆盖率单独报告。
+- [打包脚本](tests/package_skill.py) 默认预览。`python -X utf8 -B tests/package_skill.py --write` 解压验证、运行安装版 CLI，并将 ZIP 和 SHA-256 保存至 `dist/`。同名内容不同会拒绝覆盖。发布作业在推送匹配版本的 `v*` 标签且前置检查通过后创建 GitHub Release。
+- [Agent 行为评估](evals/README.md) 有 G1–G29 共 29 组场景。真实客户端试验独立记录，单元测试和评分器自检不能替代这些试验。
 
-</details>
-
-### 📚 文档导航
-
-| 文档 | 用途 |
-| --- | --- |
-| [SKILL.md](SKILL.md) | 精简任务路由与操作边界入口（≤ 50 行） |
-| [references/usage.html](references/usage.html) | 离线交互手册、7 客户端提示词与命令行试配器 |
-| [references/adapters.md](references/adapters.md) | Codex / Claude Code / Gemini CLI / Copilot / Cursor / Windsurf / OpenCode 适配说明 |
-| [references/workflow.md](references/workflow.md) · [references/conflicts.md](references/conflicts.md) | 规范分层维护流程与冲突比对、`pg-rule` 标记语法 |
-| [references/audit.md](references/audit.md) · [references/quality-gates.md](references/quality-gates.md) | 审计报告字段、质量审计清单与 L0–L4 门禁证据分级 |
-| [references/cli.md](references/cli.md) · [references/audit.schema.json](references/audit.schema.json) | 增量比较、v2 稳定指纹、基线/例外格式与 JSON Schema |
-| [references/stacks.md](references/stacks.md) · [references/architecture.md](references/architecture.md) · [references/testing.md](references/testing.md) · [references/reliability.md](references/reliability.md) · [references/change-management.md](references/change-management.md) | 技术栈、架构边界、测试有效性、生产回退与变更治理专项指引 |
+更多审查指南 · [技术栈](references/stacks.md) · [测试有效性](references/testing.md) · [可靠性](references/reliability.md) · [变更管理](references/change-management.md) · [评估设计](references/practices.md)
 
 ---
 
 ## English
 
-> [!IMPORTANT]
-> **Read-Only Default & Scope Boundary**: This skill maintains governance docs (`AGENTS.md`, `CONSTRAINTS.md`, and multi-host entrypoints) and runs static audits and rule-conflict checks so coding agents follow repository conventions, run the right tests, and never weaken assertions. It **never** auto-installs or edits Git hooks, CI workflows, or dependencies, and does **not** block `git commit` on its own — pair it with repository hooks, CI, and `CODEOWNERS` for hard enforcement.
+**v2.0.0** helps teams understand an unfamiliar repository, maintain shared rules and review changes. It points to evidence in the repository, previews updates to `AGENTS.md` and `CONSTRAINTS.md`, and lets CI check for new findings against a reviewed baseline.
 
-### ✨ Highlights
+[Quick start](#quick-start) · [Maintain rules](#maintain-rules) · [Review changes](#review-changes) · [Reports and exit codes](#reports-and-exit-codes) · [Upgrade and develop](#upgrade-and-develop)
 
-| Capability | Details |
-| --- | --- |
-| 🔒 **Read-Only & Secret-Safe** | Writes only with explicit `--write` via atomic same-directory replacement with concurrent-edit checks; blocks path traversal, symlinks, hardlinks, and Windows junctions; never echoes `.env`, script bodies, or guardrail contents |
-| ⚡ **Zero Runtime Dependencies** | Bundled CLI uses only the Python 3.10+ standard library — offline-ready, never imports or executes target repository code during scanning or auditing |
-| 🛡️ **Evidence-Graded Gates & Ratcheting** | Classifies 7 quality gates from **L0 (unknown)** to **L4 (enforced)**; v2 issue fingerprints stay stable across line shifts and `--lang` switches, enabling `--baseline --new-only` ratcheting |
-| 🧩 **Single Source Across 7 Agents** | Keeps root `AGENTS.md` + `CONSTRAINTS.md` as source of truth and reuses or scaffolds thin entrypoints for Codex, Claude Code, Gemini CLI, GitHub Copilot, Cursor, Windsurf, and OpenCode with import-cycle and frontmatter checks |
-| 🌐 **Polyglot & Bilingual** | Supports Vue, React, Go, Java, Kotlin, Rust, C, C++, Python, and mixed monorepos; supports `--lang auto\|zh\|en` across templates, audit reports, and conflict reports |
-| 🧭 **6 CI Platforms & Static Arch Graph** | Extracts gate clues across 6 CI platforms (GitHub Actions, GitLab, CircleCI, Azure, Bitbucket, Jenkinsfile) plus contracts, workspaces, boundaries, and Python/JS-TS/Go module dependency graphs & cycles to guide architecture discovery and evolution |
+| Goal | Commands | Reference |
+| --- | --- | --- |
+| Understand the project and its risks | `scan`, `audit` | [Audit reports](references/audit.md) · [Evidence levels](references/quality-gates.md) |
+| Check rules and maintain root documents | `conflicts`, `generate`, `update` | [Conflict rules](references/conflicts.md) · [Workflow](references/workflow.md) |
+| Add clients or diagnose installation drift | `adapt`, `doctor` | [Client adapters](references/adapters.md) · [Copy checks](references/cli.md) |
+| Check commit subjects | `commits` | [Commits and releases](references/change-management.md) |
 
-### 🚀 Quick Start
+### Quick start
 
-#### 1. Install the Skill (Codex Project-Level Example)
+The CLI uses the **Python 3.10+** standard library. Scans and audits never import or run the target project's code. Comparing a worktree or inspecting commit history also requires local Git. The skill does not install hooks, change CI, commit code or save reports on its own.
 
-Run from the **target repository root** (check for an existing installation first to avoid duplicates):
+#### Install
+
+Run all examples before “Upgrade and develop” from the **target repository root**. The examples use a project-level Codex installation. If you already have a trusted copy, substitute its path. For a new installation, choose one option.
+
+- Extract a trusted package into `.agents/skills/`. Check that `.agents/skills/project-governance/SKILL.md` exists and keep the bundled scripts and references together.
+- To install from source, clone the default branch into the target project. Its contents may change over time.
 
 ```sh
 git clone https://github.com/JUSTTK/project-governance.git .agents/skills/project-governance
 ```
 
-> [!TIP]
-> You can also extract the repository ZIP as `project-governance/` so `SKILL.md` sits at the directory root. Open [references/usage.html](references/usage.html) locally for an offline interactive command builder; installation paths for all 7 clients are listed in [Agent Adapters](references/adapters.md).
+#### Run a read-only audit
 
-#### 2. Start Read-Only in an Agent Session
-
-```text
-$project-governance Scan this repository and audit coding standards, test effectiveness, commit conventions, and supply-chain security gates.
-List conflicts, duplicates, expired exceptions, gaps, and evidence paths, and preview recommended rule updates.
-Display the report in chat only without modifying any files.
-```
-
-#### 3. Or Run the CLI Directly (All Read-Only)
-
-```sh
-python -X utf8 -B ".agents/skills/project-governance/scripts/govern.py" scan .
-python -X utf8 -B ".agents/skills/project-governance/scripts/govern.py" audit . --scope . --lang en --json --check
-python -X utf8 -B ".agents/skills/project-governance/scripts/govern.py" conflicts . --lang en --check --json
-python -X utf8 -B ".agents/skills/project-governance/scripts/govern.py" generate . --only agents --lang auto
-python -X utf8 -B ".agents/skills/project-governance/scripts/govern.py" update . --only agents --adopt
-```
-
-### 🧰 Command Reference
-
-| Command | Purpose | Key Flags |
-| --- | --- | --- |
-| `scan` | JSON inventory of modules, 9 stacks, manifests, tests, CI/config digests, governance/security assets, and static architecture clues | Read-only |
-| `audit` | Static audit of instruction chains, line bloat, multi-entry drift, native-rule frontmatter, local links, CI/managed-section drift, expired rules, and gate levels | `--scope` `--budget` `--lang` `--json` `--check` `--strict` `--base` `--changed-only` `--baseline` `--new-only` `--exceptions` `--evidence` |
-| `conflicts` | Compares existing rules or a candidate draft and reports blocking conflicts, review items, duplicates, expired tags, and unmatched lines | `--candidate` `--target` `--lang` `--json` `--check` `--strict` |
-| `generate` | Previews or creates/refreshes `AGENTS.md` and `CONSTRAINTS.md` (creates missing files; skips handwritten docs by default) | `--only` `--lang` `--adopt` `--write` `--check` `--strict` |
-| `update` | Refreshes existing managed sections while preserving all handwritten text outside the markers (skips missing files) | `--only` `--lang` `--adopt` `--write` `--check` `--strict` |
-| `adapt` | Reuses root `AGENTS.md` or creates missing thin agent entrypoints after import-cycle preflight checks | `--targets` `--lang` `--write` `--check` `--strict` |
-| `commits` | Validates Conventional Commit subjects from a message file or local Git range without echoing titles | `--base` `--message-file` `--json` `--check` |
-| `doctor` | Read-only comparison between the running skill copy and a target install directory | `--json` `--check` |
-
-### 🔍 Incremental Audits & Quality Gates
-
-Standard audits do not require Git. Explicit Git ranges read local Git objects only without invoking repository hooks, checkout, or filters.
-
-```sh
-python -X utf8 -B scripts/govern.py --version
-python -X utf8 -B scripts/govern.py doctor . --check
-python -X utf8 -B scripts/govern.py audit . --changed-only --lang en --json
-python -X utf8 -B scripts/govern.py audit . --base origin/main --lang en --check
-python -X utf8 -B scripts/govern.py commits . --base origin/main --check
-```
-
-- **Baseline Ratcheting**: Save a reviewed full v2 report (`audit --json`, schema in [audit.schema.json](references/audit.schema.json)), then run `--baseline prior.json --new-only --strict --check` to block newly introduced issues while allowing recorded review items. Fingerprints stay stable across line shifts and `--lang` switches.
-- **Time-Bound Exceptions**: Pass `--exceptions` with `fingerprint`, `owner`, `expires` (`YYYY-MM-DD`), and `reason`. Hard errors and policy conflicts can never be waived.
-- **External Gate Evidence**: Static analysis caps at **L2**. Supply trusted `--evidence` to record **L3 (executed)** or **L4 (enforced)** outcomes; external `failed` records fail `--check`. See [CLI Contract](references/cli.md) and [Quality Gates](references/quality-gates.md).
-
-<details>
-<summary><strong>Write Controls, Exit Codes & Instruction Diagnostics (Click to Expand)</strong></summary>
-
-#### Write Control Matrix
-
-| Goal | Flags |
-| --- | --- |
-| Preview plan only; skip handwritten docs | Default (no write flags) |
-| Save allowed changes; keep skipping handwritten docs | `--write` |
-| Keep handwritten text and preview appending a managed section | `--adopt` |
-| Keep handwritten text, append a managed section, and save | `--adopt --write` |
-
-> Only `generate` and `update` accept `--adopt`. Existing managed sections are refreshed in place. See [Workflow](references/workflow.md).
-
-#### Exit Code Contract
-
-| Code | Meaning |
-| --- | --- |
-| `0` | Completed cleanly (preview mode returns `0` even when suggestions exist) |
-| `1` | `--check` failed due to pending diffs, broken links, import cycles, CI/managed-section drift, tampered digests, or failed external gates |
-| `2` | Invalid arguments, unreadable files, path-safety rejection, malformed baseline/exceptions, or Git error |
-| `3` | Policy conflict block (or review items / expired `pg-rule` / unmatched candidate lines under `--strict`); takes precedence over `1` |
-
-#### Diagnosing Instruction Loading
+Use the following prompt in Codex or run the CLI commands below. See [client adapters](references/adapters.md) for other hosts. Open [usage.html](references/usage.html) locally for an offline command builder and sample prompts.
 
 ```text
-$project-governance Analyze the project instruction loading order for my current working directory from the repository root.
-List rules shadowed by same-directory overrides, files exceeding budget or line limits, invalid native-rule frontmatter, and import cycles.
-Separate static estimates from host-verified behavior. Read-only report only.
+$project-governance Audit this repository without modifying files. Identify conflicting or expired rules.
+Show which tests and CI gates have only static evidence. Give the relevant paths and next verification steps.
+Keep the report in this conversation.
 ```
 
-`--scope src` in `audit . --scope src --json` only changes the Codex instruction-chain estimation directory (default budget `32768` bytes, overridable via `--budget`); full-repository checks still run across the root. See [Quality Audit](references/audit.md) and [Stack Checklists](references/stacks.md).
+```sh
+python -X utf8 -B .agents/skills/project-governance/scripts/govern.py --version
+python -X utf8 -B .agents/skills/project-governance/scripts/govern.py scan .
+python -X utf8 -B .agents/skills/project-governance/scripts/govern.py audit . --scope . --lang en --check
+```
 
-</details>
+`scan` lists modules, stacks, test files and the dependency graph. `audit` defaults to Chinese. Use `--lang en` for English and `--json` for structured output. `--scope src` only sets the starting directory for estimating the Codex instruction chain. Other checks still cover the entire repository. The default instruction budget is 32,768 bytes.
 
-<details>
-<summary><strong>Development, Regression Tests & Agent Evals (Click to Expand)</strong></summary>
+The scanner recognizes Vue, React, Go, Java, Kotlin, Rust, C, C++, Python and mixed repositories. The report grades evidence for seven gates covering tests, lint, types, architecture, security, commits and ownership.
 
-Run from the repository root (zero third-party Python dependencies; incremental tests run Git inside temporary directories):
+### Maintain rules
+
+Check conflicts, then preview the two root documents. `AGENTS.md` points to project entry points and applicable rules. `CONSTRAINTS.md` records quality requirements, acceptance checks and exceptions.
 
 ```sh
-python -X utf8 -B -m unittest discover -s tests -v
+python -X utf8 -B .agents/skills/project-governance/scripts/govern.py conflicts . --lang en --check
+python -X utf8 -B .agents/skills/project-governance/scripts/govern.py generate . --lang auto
+```
+
+**Review the preview before writing**. The first command creates missing documents or refreshes managed sections. The second checks for remaining drift without writing.
+
+```sh
+python -X utf8 -B .agents/skills/project-governance/scripts/govern.py generate . --lang auto --write
+python -X utf8 -B .agents/skills/project-governance/scripts/govern.py update . --check
+```
+
+| Goal | Action |
+| --- | --- |
+| Preserve handwritten documents | They are skipped by default. To append a managed section, preview `update . --only agents --adopt` and add `--write` to that same command after approval |
+| Review a draft | `conflicts . --candidate draft.md --target src/AGENTS.md --check` compares rules in the intended scope without merging the draft |
+| Reuse root rules | Codex, Cursor, Windsurf and OpenCode reuse `AGENTS.md`. Check actual loading order in each client |
+| Add missing entry points | With a nonempty root file, preview `adapt . --targets claude,gemini,copilot` for Claude Code, Gemini CLI and GitHub Copilot. Add `--write` after review |
+
+The CLI checks and stages the batch before publishing each file atomically. If publication stops partway through, review the written paths and diff, then preview what remains. See the [maintenance workflow](references/workflow.md) and [conflict rules](references/conflicts.md).
+
+### Review changes
+
+**What changed?** `--base` names a local Git revision. `audit` compares it with the current worktree, including uncommitted changes. `--changed-only` focuses the report on changed paths while retaining blocking findings. Its default base is `HEAD`. `commits` checks non-merge commits from the base to `HEAD`. The following examples require a local `origin/main` reference.
+
+```sh
+python -X utf8 -B .agents/skills/project-governance/scripts/govern.py audit . --base origin/main --changed-only --lang en --json --check
+python -X utf8 -B .agents/skills/project-governance/scripts/govern.py commits . --base origin/main --check
+```
+
+Projects using Conventional Commits can run `commits . --message-file message.txt --check` on the first line of a proposed message. `--types feat,fix,docs` restricts types. `breaking_positions` lists valid subjects marked with `!` by position.
+
+**Which findings are new?** `--baseline` compares reviewed issue fingerprints. Run the next two steps on different revisions.
+
+1. At a trusted base revision, review the full `audit . --json` report. Run the following command against the same code and save its standard output as a protected UTF-8 file named `prior.json`. The compact baseline contains comparison settings and fingerprints. The CLI writes to standard output only. The baseline input limit is 1 MB.
+
+```sh
+python -X utf8 -B .agents/skills/project-governance/scripts/govern.py audit . --baseline-json
+```
+
+2. At the candidate revision, load the protected file using the same `--scope` and `--budget`. Only eligible review findings already on record may pass. Keep the baseline independent of the proposed change.
+
+```sh
+python -X utf8 -B .agents/skills/project-governance/scripts/govern.py audit . --baseline prior.json --new-only --strict --check --lang en
+```
+
+### Reports and exit codes
+
+| Inspect | Interpretation |
+| --- | --- |
+| `issues` and `policy` | Locate evidence and conflicts. With `--check`, `--strict` also blocks review items. `--exceptions` applies only to eligible findings and requires a fingerprint, owner, expiry and reason |
+| `architecture.graph` | Cycle detection compares every cyclic edge in the static Python, JS/TS and Go graphs. Collection is capped at 2,000 source files and 20,000 distinct edges. `cycles` displays up to 20 representative paths. `arch.incomplete` means collection was incomplete and fails a strict check |
+| `gates` | L0 unknown, L1 declared, L2 configuration or CI call. L3 execution and L4 enforcement are externally reported. Check `result` separately. A `failed` record blocks a check |
+
+For example, if the baseline contains A ↔ B and A ↔ C, adding B → C triggers a new finding. The representative cycle may still be A → B → A, but `new_edges` identifies the added edge. See [architecture analysis](references/architecture.md) and [quality audits](references/audit.md).
+
+For [v2 external evidence](references/quality-gates.md), add `--evidence evidence.json --evidence-commit "<full-sha>" --evidence-scope apps/web` to `audit . --check`. Obtain the expected SHA independently from trusted CI. The scope defaults to `.`. The CLI checks the commit, directory and UTC validity window. Verify the provider, worktree and actual enforcement independently. Unbound v1 evidence cannot be combined with binding flags.
+
+| Exit | Meaning in check mode |
+| --- | --- |
+| `0` | Passed. Without `--check` a report may return 0 even when it contains findings |
+| `1` | Pending changes, a failed check or an empty commit range |
+| `2` | Invalid input, read or processing error. Inspect standard error |
+| `3` | Policy block. Takes precedence over 1 and also prevents conflicting writes |
+
+### Upgrade and develop
+
+Tool version `2.0.0` uses [audit schema v2](references/audit.schema.json). **For schema v1 reports or legacy cycle reports missing cyclic edges, rebuild the baseline at the original base revision.** Reassess affected exceptions using the new fingerprints. A full v2 report from tool version 1.x remains usable if it has no legacy cycles, collection was complete and both scope and budget match. Preserve the previous installation and manual edits, then preview `update` before writing. See [compatibility notes](references/cli.md).
+
+Run the following only from a **trusted skill source checkout**. Replace `../app` with the target repository path. `doctor` checks the installed copy against the release manifest without importing or synchronizing that copy. `doctor .` in the source checkout only checks the checkout itself.
+
+```sh
+python -X utf8 -B scripts/govern.py doctor ../app/.agents/skills/project-governance --check --json
 python -X utf8 -B tests/run_checks.py
-python -X utf8 -B scripts/govern.py audit . --scope . --check
+python -X utf8 -B scripts/govern.py audit . --scope . --strict --check --lang en
 ```
 
-- [tests/run_checks.py](tests/run_checks.py) fails on empty suites or skipped tests, and contract tests verify the 50-line `SKILL.md` cap, local links, CLI examples, version parity, module boundaries, and stdlib-only imports.
-- GitHub Actions runs across Ubuntu / Windows × Python 3.10 / 3.12 / 3.15, plus hash-pinned Ruff, Mypy, and a non-blocking coverage job with Dependabot tracking updates.
-- For live agent evaluations, run scenarios G1–G19 from [Practices & Evals](references/practices.md) and score sanitized logs with [evals/README.md](evals/README.md).
+- [CI](.github/workflows/ci.yml) tests Python 3.10, 3.12 and 3.15 on Ubuntu and Windows, rejects empty suites and skipped tests, and runs Ruff and Mypy. Line coverage must reach 90% overall and 95% on lines changed in PRs and merge groups. Branch coverage is reported separately.
+- [Packaging](tests/package_skill.py) defaults to a preview. `python -X utf8 -B tests/package_skill.py --write` verifies the extracted copy and its CLI, then saves the ZIP and SHA-256 under `dist/`. It refuses to replace different content with the same name. A matching `v*` tag push creates a GitHub Release once prerequisite checks pass.
+- [Agent evaluations](evals/README.md) cover 29 scenarios, G1–G29. Record live client trials separately from unit tests and scorer checks.
 
-</details>
-
----
-
-<div align="center">
-
-Released under the [MIT License](LICENSE) · Security disclosures in [SECURITY.md](SECURITY.md)
-
-</div>
+Further reading · [Technology stacks](references/stacks.md) · [Test effectiveness](references/testing.md) · [Reliability](references/reliability.md) · [Change management](references/change-management.md) · [Evaluation design](references/practices.md)

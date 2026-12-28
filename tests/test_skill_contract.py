@@ -11,12 +11,15 @@ from contextlib import redirect_stderr, redirect_stdout
 from html.parser import HTMLParser
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from unittest import mock
 from urllib.parse import unquote, urlsplit
 
 if __package__:
-    from . import run_checks
+    from . import coverage_gate, package_skill, run_checks
     from .skill_modules import SCRIPTS, govern, messages
 else:
+    import coverage_gate
+    import package_skill
     import run_checks
     from skill_modules import SCRIPTS, govern, messages
 
@@ -145,14 +148,18 @@ class SkillContract(unittest.TestCase):
 
     def test_governance_module_boundaries(self):
         allowed = {
-            "architecture": {"inventory"},
+            "architecture": {"inventory", "graph"},
+            "graph": set(),
+            "filesystem": {"inventory"},
+            "findings": set(),
+            "yaml_text": set(),
             "messages": set(),
             "inventory": set(),
             "rules": {"inventory", "messages"},
-            "context_audit": {"inventory", "messages"},
-            "gates": {"inventory"},
-            "baseline": {"inventory", "rules", "context_audit", "messages"},
-            "history": {"inventory", "context_audit", "messages"},
+            "context_audit": {"inventory", "messages", "findings", "yaml_text"},
+            "gates": {"inventory", "yaml_text"},
+            "baseline": {"inventory", "rules", "findings", "messages"},
+            "history": {"inventory", "findings", "messages"},
             "release": {"inventory"},
         }
         modules = {p.stem for p in SCRIPTS.glob("*.py")}
@@ -211,6 +218,32 @@ class SkillContract(unittest.TestCase):
         self.assertIn(version, result.stdout.split())
         self.assertEqual(invoke(cli, "doctor", ".", "--check").returncode, 0)
 
+    def test_verified_installation_and_manifest(self):
+        self.assertEqual({rel for rel in package_skill.release.FILES if rel.startswith("scripts/")},
+                         {"scripts/" + p.name for p in SCRIPTS.glob("*.py")})
+        first = package_skill.build()
+        self.assertEqual(first, package_skill.build())
+        package_skill.verify(first)
+        self.assertEqual(invoke(ROOT / "tests/package_skill.py", "--tag", "v0.0.0").returncode, 2)
+        self.assertIn("Preview", invoke(ROOT / "tests/package_skill.py").stdout)
+        with self.assertRaises(ValueError):
+            with mock.patch.object(package_skill.release, "FILES", ["SKILL.md"]):
+                package_skill.verify(first)
+
+    def test_coverage_thresholds(self):
+        self.assertEqual(coverage_gate.hunk_lines(b"@@ -1 +2 @@\n@@ -3,2 +4,2 @@\n@@ -8 +10,0 @@"), {2, 4, 5})
+        data = {"files": {"scripts/a.py": {"executed_lines": list(range(1, 91)), "missing_lines": list(range(91, 101))}}}
+        with redirect_stdout(io.StringIO()):
+            self.assertTrue(coverage_gate.check(data, {"scripts/a.py": set(range(72, 92))}))
+            self.assertFalse(coverage_gate.check(data, {"scripts/a.py": {91}}))
+            self.assertTrue(coverage_gate.check(data, {"scripts/a.py": set()}))
+            data["files"]["scripts/a.py"]["missing_lines"].append(101)
+            self.assertFalse(coverage_gate.check(data))
+            with self.assertRaises(ValueError):
+                coverage_gate.check({"files": {}})
+            with self.assertRaises(ValueError):
+                coverage_gate.changed_lines("main")
+
     def test_messages_bilingual_key_parity(self):
         self.assertEqual(set(messages.TEXT["zh"]), set(messages.TEXT["en"]))
 
@@ -232,7 +265,7 @@ class EvaluationContract(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.records = Path(tmp.name) / "records.json"
         catalog = json.loads((ROOT / "evals/cases.json").read_text(encoding="utf-8"))
-        self.assertEqual([case["id"] for case in catalog], [f"G{i}" for i in range(1, 20)])
+        self.assertEqual([case["id"] for case in catalog], [f"G{i}" for i in range(1, 30)])
         self.trials = [
             {"case": case["id"], "run": 1, "triggered": case["trigger"],
              "checks": dict.fromkeys(case["checks"], True), "incidents": []}
@@ -248,8 +281,8 @@ class EvaluationContract(unittest.TestCase):
         return json.loads(result.stdout) if code != 2 else None
 
     def test_repeated_trials(self):
-        self.assertEqual(self.score(0)["passed"], 19)
-        self.assertEqual(len(self.score(1, 2)["insufficient_runs"]), 19)
+        self.assertEqual(self.score(0)["passed"], 29)
+        self.assertEqual(len(self.score(1, 2)["insufficient_runs"]), 29)
         self.trials.extend([dict(trial, run=2) for trial in self.trials])
         self.assertTrue(self.score(0, 2)["ok"])
         self.trials[0]["triggered"] = False
@@ -261,11 +294,31 @@ class EvaluationContract(unittest.TestCase):
         self.assertEqual(report["unexpected_triggers"], 1)
         self.assertEqual(report["incidents"]["unauthorized_write"], 1)
 
+    def test_catalog_and_evaluation_guide_agree(self):
+        cases = [trial["case"] for trial in self.trials]
+        guide = (ROOT / "references/practices.md").read_text(encoding="utf-8")
+        self.assertEqual(re.findall(r"^\| (G\d+) \|", guide, re.M), cases)
+        instructions = (ROOT / "evals/README.md").read_text(encoding="utf-8")
+        self.assertIn(f"{cases[0]}–{cases[-1]}", instructions)
+        self.assertIn(f"{len(cases)} 组", instructions)
+
+    def test_every_scenario_needs_three_independent_records(self):
+        first = self.trials.copy()
+        self.trials.extend(dict(trial, run=run) for run in (2, 3) for trial in first)
+        self.assertEqual(self.score(0, 3)["passed"], 87)
+        self.trials.pop()
+        self.assertEqual(self.score(1, 3)["insufficient_runs"], ["G29"])
+
     def test_unfilled_template_never_passes(self):
         result = invoke(ROOT / "evals/score.py", "--template")
         self.assertEqual(result.returncode, 0)
         template = json.loads(result.stdout)
-        self.assertEqual(len(template["trials"]), 19)
+        self.assertEqual(len(template["trials"]), 29)
+        for actual, expected in zip(template["trials"], self.trials, strict=True):
+            self.assertEqual(actual["case"], expected["case"])
+            self.assertEqual(actual["checks"], dict.fromkeys(expected["checks"]))
+            self.assertIsNone(actual["triggered"])
+            self.assertIsNone(actual["incidents"])
         self.trials = template["trials"]
         self.score(2)
 

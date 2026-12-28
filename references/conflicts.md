@@ -73,3 +73,7 @@ python -X utf8 -B "$HOME/.codex/skills/project-governance/scripts/govern.py" con
 - `conflicts --check` 及三个可写命令的 `--check` 或 `--write` 遇明确冲突返回 3，检查发生在首个文件写入之前。加 `--strict` 还拦截复核差异、已过期 `pg-rule` 规则和候选中整行未识别的正文。重复条款仅提示，不自动删除。`--strict` 无法证明每句话都匹配，也不检查所有既有文本是否被解析。
 - 退出码 0 表示所选命令正常完成，1 表示 `--check` 发现待写入差异，2 表示用法、文件或处理错误，3 表示规范阻断（优先于 1）。直接编辑器修改不受脚本拦截。
 - JSON 包含 `documents`、`rules`、`counts`、`findings`、`expired`、`unmatched_candidate_lines` 和 `notes`。`findings` 下的 `left`、`right` 提供 `source`、`line`、`scope`、`key`、`value`、`weak`、`draft`、`evidence`、`expires` 和 `owner`。候选行号计自草案首行，`line` 为 0 表示清单或锁文件级证据。自动化读取退出码、`counts` 和 `expired`，结合 `notes` 评估盲区。
+
+## 句子与重复规则
+
+中文句号、分号和常见英文句末分隔符划分独立要求，后一句建议不降低前一句强制要求的优先级。逗号连接的条件与后果仍需一起判断。相同文件内同作用域、同取值、同负责人和到期日的强规则只展示一组重复提示，`rules` 保留所有原始位置。比较范围只包含当前作用域和祖先，互不相交的目录不占用同一组比较预算。

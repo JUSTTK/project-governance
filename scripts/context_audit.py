@@ -6,8 +6,10 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 from urllib.parse import unquote
 
+from findings import finding
 from inventory import IGNORE, linked, read, scan
 from messages import text
+from yaml_text import uncomment
 
 BUDGET = 32 * 1024
 LINE_LIMIT = 250
@@ -20,14 +22,6 @@ SAFE_ROOT_DOTFILES = {
 }
 LINK = re.compile(r"(!?)\[[^\]\n]*\]\(([^()\n]+?)\)")
 IMPORT = re.compile(r"^@((?:\\ |[^\s])+?\.md)$", re.I)
-
-
-def finding(kind: str, source: str, message: str, line: int = 0, level: str = "review",
-            *, key: str = "") -> dict[str, Any]:
-    item: dict[str, Any] = {"id": kind, "level": level, "source": source, "line": line, "message": message}
-    if key:
-        item["_key"] = key
-    return item
 
 
 def directory(root: Path, raw: str) -> PurePosixPath:
@@ -84,6 +78,24 @@ def inspect_doc_health(docs: dict[str, str], issues: list[dict[str, Any]], lang:
                 issues.append(finding("context.multi_entry", rel, text(lang, "context.multi_entry")))
 
 
+def _metadata_value(raw: str, key: str) -> bool:
+    # Only the small scalar/list subset used by host metadata is recognized.
+    value = uncomment(raw)
+    if key == "alwaysApply":
+        return value.lower() in {"true", "false"}
+    if value.startswith("[") and value.endswith("]"):
+        # A flat list only. Nested collections cannot be path patterns.
+        parts = value[1:-1].split(",")
+        return key in {"paths", "globs"} and any(
+            _metadata_value(item, "pattern") for item in parts if not item.lstrip().startswith("[")
+        )
+    if not value or value.lower() in {"null", "~", "{}", "true", "false", "|", ">"}:
+        return False
+    if value[0] in "\"'":
+        return len(value) > 1 and value[0] == value[-1] and bool(value[1:-1].strip())
+    return not value.startswith(("[", "{"))
+
+
 def parse_frontmatter(body: str) -> dict[str, bool] | bool | None:
     """仅提取 YAML frontmatter 的顶层键及是否非空，不输出原文。"""
     lines = body.splitlines()
@@ -106,11 +118,11 @@ def parse_frontmatter(body: str) -> dict[str, bool] | bool | None:
             m = re.match(r"^([A-Za-z_][A-Za-z0-9_-]*)\s*:(.*)$", raw)
             if m:
                 current = m[1]
-                keys[current] = bool(m[2].strip())
+                keys[current] = _metadata_value(m[2], current)
             else:
                 current = None
-        elif current and stripped.startswith("-"):
-            keys[current] = True
+        elif current in ("paths", "globs") and stripped.startswith("-"):
+            keys[current] |= _metadata_value(stripped[1:], current)
     return keys
 
 
@@ -130,7 +142,7 @@ def inspect_native_frontmatter(root: Path, native_paths: list[str], issues: list
             continue
         fm = parse_frontmatter(body)
         if is_cursor:
-            if not isinstance(fm, dict) or not (set(fm) & {"description", "globs", "alwaysApply"}):
+            if not isinstance(fm, dict) or not any(fm.get(k) for k in ("description", "globs", "alwaysApply")):
                 issues.append(finding("native.frontmatter", rel, text(lang, "native.frontmatter.cursor")))
         elif is_copilot:
             if not isinstance(fm, dict) or not fm.get("applyTo"):
@@ -342,9 +354,12 @@ def audit_data(
     if not inv["ci"]:
         issues.append(finding("ci.unknown", ".", text(lang, "ci.unknown")))
     if arch:
-        for cycle in arch.get("graph", {}).get("cycles", []):
-            item = finding("arch.cycle", cycle[0], text(lang, "arch.cycle"), key="->".join(cycle))
-            issues.append(dict(item, cycle=cycle))
+        graph = arch["graph"]
+        if graph.get("incomplete"):
+            issues.append(finding("arch.incomplete", ".", text(lang, "arch.incomplete")))
+        for group in graph.pop("cycle_groups", []):
+            item = finding("arch.cycle", group["source"], text(lang, "arch.cycle"))
+            issues.append(dict(item, cycle=group["cycle"], view=group["view"], _edges=group["edges"]))
     result: dict[str, Any] = {
         "schema_version": 2,
         "static_only": True,

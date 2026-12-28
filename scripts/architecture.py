@@ -2,13 +2,16 @@
 import ast
 import json
 import re
-from collections import Counter, defaultdict, deque
+from collections import Counter, defaultdict
+from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import Any
 
+from graph import CycleGroup, Edge, cycle_groups
 from inventory import TEST_DIR, is_test_file, safe_read
 
 MAX_SOURCE_FILES = 2000
+MAX_SOURCE_EDGES = 20000
 MAX_NODES = 60
 MAX_EDGES = 300
 MAX_CYCLES = 20
@@ -45,6 +48,33 @@ GO_IMPORT_STR = re.compile(r'"([^"\r\n]+)"')
 PY_ALL = re.compile(r"^__all__\s*(?::[^=]+)?=", re.M)
 
 
+@dataclass
+class _Dependencies:
+    """对所有语言共用去重后的边预算，不把超限结果当作完整图。"""
+
+    files: set[Edge] = field(default_factory=set)
+    packages: set[Edge] = field(default_factory=set)
+    modules: set[Edge] = field(default_factory=set)
+    inferred: set[Edge] = field(default_factory=set)
+    unresolved_relative: int = 0
+    exceeded: bool = False
+
+    def add(self, bucket: set[Edge], src: str, dst: str, *, inferred: bool = False) -> None:
+        edge = (src, dst)
+        if src == dst:
+            return
+        if edge in bucket:
+            if not inferred:
+                self.inferred.discard(edge)
+            return
+        if len(self.files) + len(self.packages) + len(self.modules) >= MAX_SOURCE_EDGES:
+            self.exceeded = True
+            return
+        bucket.add(edge)
+        if inferred:
+            self.inferred.add(edge)
+
+
 def _read_optional(root: Path, rel: str) -> str | None:
     try:
         return safe_read(root, rel)
@@ -56,28 +86,65 @@ def _is_test_area(rel: str) -> bool:
     return is_test_file(rel) or bool(TEST_DIR.search(rel))
 
 
-def _strip_c_comments(body: str, raw_backtick: bool = False) -> str:
-    """移除 // 与 /* */ 注释并保留引号字符串；支持 JS 转义反引号与 Go 原始反引号串。"""
+def _strip_c_comments(body: str, raw_backtick: bool = False, js_literals: list[str] | None = None) -> str:
+    """移除注释。JS 模式用序号代替字面量，避免字符串内的导入示例被识别为代码。"""
     out: list[str] = []
+    templates: list[int] = []  # 0 表示模板文本，正数表示插值表达式的花括号深度。
     i, n = 0, len(body)
     while i < n:
         ch = body[i]
+        if templates and templates[-1] == 0:
+            if ch == "\\":
+                i += 2
+            elif body.startswith("${", i):
+                templates[-1] = 1
+                out.append("(")
+                i += 2
+            else:
+                if ch == "`":
+                    templates.pop()
+                i += 1
+            continue
+        if js_literals is not None and ch == "`":
+            # 无插值和转义的模板也能给 import() / require() 提供静态路径。
+            end = body.find("`", i + 1)
+            literal = body[i + 1:end] if end != -1 else None
+            if literal is not None and "\\" not in literal and "${" not in literal:
+                out.append(f'"{len(js_literals)}"')
+                js_literals.append(literal)
+                i = end + 1
+                continue
+            templates.append(0)
+            out.append("0")
+            i += 1
+            continue
+        if templates and ch in "{}":
+            templates[-1] += 1 if ch == "{" else -1
+            if not templates[-1]:
+                out.append(")")
+                i += 1
+                continue
         if ch in ('"', "'", "`"):
             quote = ch
             allow_escape = not (raw_backtick and quote == "`")
-            out.append(ch)
+            start = i
             i += 1
             while i < n:
                 c = body[i]
-                out.append(c)
                 if c == "\\" and allow_escape and i + 1 < n:
-                    out.append(body[i + 1])
                     i += 2
                     continue
                 if c == quote:
                     i += 1
                     break
                 i += 1
+            if js_literals is None:
+                out.append(body[start:i])
+            elif i > start + 1 and body[i - 1] == quote:
+                out.append(f'"{len(js_literals)}"')
+                js_literals.append(body[start + 1:i - 1])
+            else:
+                out.append("0")
             continue
         if ch == "/" and i + 1 < n:
             nxt = body[i + 1]
@@ -92,7 +159,7 @@ def _strip_c_comments(body: str, raw_backtick: bool = False) -> str:
                 end = body.find("*/", i + 2)
                 if end == -1:
                     break
-                out.append("\n" * body[i:end + 2].count("\n"))
+                out.append("\n" * body[i:end + 2].count("\n") or " ")
                 i = end + 2
                 continue
         out.append(ch)
@@ -381,10 +448,10 @@ def _python_edges(
     py_files: list[str],
     manifest_roots: set[str],
     boundaries: list[str],
-) -> tuple[list[tuple[str, str]], int]:
+    deps: _Dependencies,
+) -> int:
     index = _python_index(py_files, manifest_roots)
     file_set = set(py_files)
-    edges: list[tuple[str, str]] = []
     skipped = 0
     for rel in py_files:
         body = _read_optional(root, rel)
@@ -407,8 +474,8 @@ def _python_edges(
             if isinstance(node, ast.Import):
                 for alias in node.names:
                     target = _resolve_py_module(alias.name, table) or _resolve_py_sibling(rel_dir, alias.name, file_set)
-                    if target and target != rel:
-                        edges.append((rel, target))
+                    if target:
+                        deps.add(deps.files, rel, target, inferred=alias.name not in table)
             elif isinstance(node, ast.ImportFrom):
                 if node.level > 0:
                     base = rel_dir
@@ -421,24 +488,29 @@ def _python_edges(
                     for alias in node.names:
                         if alias.name != "*":
                             probes.append(prefix / alias.name)
+                    resolved = False
                     for probe in probes:
                         for cand in (f"{probe.as_posix()}.py", f"{probe.as_posix()}/__init__.py"):
                             clean = cand.removeprefix("./")
-                            if clean in file_set and clean != rel:
-                                edges.append((rel, clean))
+                            if clean in file_set:
+                                deps.add(deps.files, rel, clean)
+                                resolved = True
                                 break
+                    if not resolved:
+                        deps.unresolved_relative += 1
                 elif node.module:
                     target = _resolve_py_module(node.module, table) or _resolve_py_sibling(rel_dir, node.module, file_set)
-                    if target and target != rel:
-                        edges.append((rel, target))
-                    else:
-                        for alias in node.names:
-                            if alias.name != "*":
-                                sub_name = f"{node.module}.{alias.name}"
-                                sub_target = _resolve_py_module(sub_name, table) or _resolve_py_sibling(rel_dir, sub_name, file_set)
-                                if sub_target and sub_target != rel:
-                                    edges.append((rel, sub_target))
-    return edges, skipped
+                    if target:
+                        deps.add(deps.files, rel, target, inferred=node.module not in table)
+                    # 包初始化和子模块导入可以同时发生。只接收精确的子模块路径。
+                    for alias in node.names:
+                        if alias.name == "*":
+                            continue
+                        sub_name = f"{node.module}.{alias.name}"
+                        sub_target = table.get(sub_name) or _resolve_py_sibling(rel_dir, sub_name, file_set)
+                        if sub_target:
+                            deps.add(deps.files, rel, sub_target, inferred=sub_name not in table)
+    return skipped
 
 
 def _resolve_js_path(base: str, file_set: set[str]) -> str | None:
@@ -509,12 +581,10 @@ def _js_edges(
     js_files: list[str],
     packages: dict[str, dict[str, Any]],
     ts_configs: dict[str, tuple[str, dict[str, list[str]]]],
-) -> tuple[list[tuple[str, str]], list[tuple[str, str]], int]:
-    """返回 (文件级边, 工作区跨包模块边, 跳过计数)。"""
+    deps: _Dependencies,
+) -> int:
     file_set = set(js_files)
     pkgs = _js_workspace_packages(packages)
-    file_edges: list[tuple[str, str]] = []
-    pkg_edges: list[tuple[str, str]] = []
     skipped = 0
     for rel in js_files:
         body = _read_optional(root, rel)
@@ -526,28 +596,31 @@ def _js_edges(
             if not scripts:
                 continue
             body = "\n".join(scripts)
-        clean = _strip_c_comments(body, raw_backtick=False)
+        literals: list[str] = []
+        clean = _strip_c_comments(body, js_literals=literals)
         for match in JS_IMPORT.finditer(clean):
-            spec = match[1].strip()
+            spec = literals[int(match[1])].strip()
             if spec.startswith(("./", "../")):
                 target = _resolve_js_relative(rel, spec, file_set)
-                if target and target != rel:
-                    file_edges.append((rel, target))
+                if target:
+                    deps.add(deps.files, rel, target)
+                else:
+                    deps.unresolved_relative += 1
                 continue
             if ts_configs:
                 alias_target = _resolve_js_alias(rel, spec, ts_configs, file_set)
-                if alias_target and alias_target != rel:
-                    file_edges.append((rel, alias_target))
+                if alias_target:
+                    deps.add(deps.files, rel, alias_target, inferred=True)
                     continue
             if pkgs:
                 parts = spec.split("/")
                 pkg_name = "/".join(parts[:2]) if spec.startswith("@") and len(parts) >= 2 else parts[0]
                 if pkg_name in pkgs:
-                    pkg_edges.append((rel, pkgs[pkg_name]))
-    return file_edges, pkg_edges, skipped
+                    deps.add(deps.packages, rel, pkgs[pkg_name])
+    return skipped
 
 
-def _go_edges(root: Path, go_files: list[str], all_files: set[str]) -> tuple[list[tuple[str, str]], int]:
+def _go_edges(root: Path, go_files: list[str], all_files: set[str], deps: _Dependencies) -> int:
     modules: list[tuple[str, str]] = []
     for rel in sorted(all_files):
         if PurePosixPath(rel).name != "go.mod":
@@ -557,9 +630,8 @@ def _go_edges(root: Path, go_files: list[str], all_files: set[str]) -> tuple[lis
             modules.append((m[1].strip("\"'"), str(PurePosixPath(rel).parent)))
     modules.sort(key=lambda item: len(item[0]), reverse=True)
     if not modules:
-        return [], 0
+        return len(go_files)
     go_dirs = {str(PurePosixPath(f).parent) for f in go_files}
-    edges: list[tuple[str, str]] = []
     skipped = 0
     for rel in go_files:
         body = _read_optional(root, rel)
@@ -576,50 +648,40 @@ def _go_edges(root: Path, go_files: list[str], all_files: set[str]) -> tuple[lis
                 if spec == mod_path or spec.startswith(mod_path + "/"):
                     suffix = spec[len(mod_path):].lstrip("/")
                     target = str(PurePosixPath(mod_dir) / suffix) if suffix else mod_dir
-                    if target in go_dirs and target != src_pkg:
-                        edges.append((src_pkg, target))
+                    if target in go_dirs:
+                        deps.add(deps.modules, src_pkg, target)
                     break
-    return edges, skipped
+    return skipped
 
 
-def _unit_name(rel: str, manifest_roots: set[str], granularity: str) -> str:
-    p = PurePosixPath(rel)
-    if granularity == "module":
-        return str(p.parent) if p.stem in {"__init__", "index"} else str(p.with_suffix(""))
+def _file_label(rel: str) -> str:
+    return str(PurePosixPath(rel).with_suffix(""))
+
+
+def _module_label(rel: str, manifest_roots: set[str]) -> str:
     owner = _owner_module(rel, manifest_roots)
-    if len(manifest_roots) > 1 and owner != ".":
-        return owner
-    directory = str(p.parent)
-    parts = PurePosixPath(directory).parts
-    if len(parts) > 3:
-        return "/".join(parts[:3])
-    return directory
+    return owner if owner != "." else str(PurePosixPath(rel).parent)
 
 
-def _collapse_file_edges(
-    file_edges: list[tuple[str, str]],
-    pkg_edges: list[tuple[str, str]],
-    manifest_roots: set[str],
-) -> set[tuple[str, str]]:
-    """按清单模块独立判定目录级/模块级粒度，避免无关子目录折叠扁平模块。"""
-    cross_owners = {_owner_module(src, manifest_roots) for src, _ in pkg_edges}
-    for src, dst in file_edges:
-        if str(PurePosixPath(src).parent) != str(PurePosixPath(dst).parent):
-            cross_owners.add(_owner_module(src, manifest_roots))
-            cross_owners.add(_owner_module(dst, manifest_roots))
-    result: set[tuple[str, str]] = set()
-    for src, dst in file_edges:
-        gran_src = "dir" if _owner_module(src, manifest_roots) in cross_owners else "module"
-        gran_dst = "dir" if _owner_module(dst, manifest_roots) in cross_owners else "module"
-        u = _unit_name(src, manifest_roots, gran_src)
-        v = _unit_name(dst, manifest_roots, gran_dst)
+def _views(deps: _Dependencies, manifest_roots: set[str]) -> tuple[set[Edge], list[CycleGroup]]:
+    """文件、目录独立判环；展示图优先跨目录边，目录内部保留具体文件。"""
+    module_edges = set(deps.modules)
+    internal: set[Edge] = set()
+    for src, dst in deps.files:
+        u, v = _module_label(src, manifest_roots), _module_label(dst, manifest_roots)
+        if u == v:
+            # 同一个工作区包内仍需检查跨目录依赖。
+            u, v = str(PurePosixPath(src).parent), str(PurePosixPath(dst).parent)
         if u != v:
-            result.add((u, v))
-    for src, dst_mod in pkg_edges:
-        u = _unit_name(src, manifest_roots, "dir")
-        if u != dst_mod:
-            result.add((u, dst_mod))
-    return result
+            module_edges.add((u, v))
+        else:
+            internal.add((_file_label(src), _file_label(dst)))
+    for src, dst in deps.packages:
+        owner = _module_label(src, manifest_roots)
+        if owner != dst:
+            module_edges.add((owner, dst))
+    groups = cycle_groups(deps.files, "file") + cycle_groups(module_edges, "module")
+    return module_edges | internal, groups
 
 
 def _allocate_budget(buckets: dict[str, list[str]], limit: int) -> tuple[dict[str, list[str]], int]:
@@ -645,94 +707,26 @@ def _allocate_budget(buckets: dict[str, list[str]], limit: int) -> tuple[dict[st
     return chosen, capped
 
 
-def _tarjan_scc(nodes: list[str], adj: dict[str, list[str]]) -> list[list[str]]:
-    index_counter = 0
-    indices: dict[str, int] = {}
-    lowlink: dict[str, int] = {}
-    stack: list[str] = []
-    on_stack: set[str] = set()
-    sccs: list[list[str]] = []
-
-    def strongconnect(v: str) -> None:
-        nonlocal index_counter
-        indices[v] = lowlink[v] = index_counter
-        index_counter += 1
-        stack.append(v)
-        on_stack.add(v)
-        for w in adj.get(v, ()):
-            if w not in indices:
-                strongconnect(w)
-                lowlink[v] = min(lowlink[v], lowlink[w])
-            elif w in on_stack:
-                lowlink[v] = min(lowlink[v], indices[w])
-        if lowlink[v] == indices[v]:
-            comp: list[str] = []
-            while True:
-                w = stack.pop()
-                on_stack.remove(w)
-                comp.append(w)
-                if w == v:
-                    break
-            if len(comp) > 1:
-                sccs.append(sorted(comp))
-
-    for node in nodes:
-        if node not in indices:
-            strongconnect(node)
-    return sccs
-
-
-def _normalize_cycle(path: list[str]) -> tuple[str, ...]:
-    core = path[:-1]
-    idx = min(range(len(core)), key=lambda i: core[i])
-    rotated = core[idx:] + core[:idx]
-    return tuple(rotated) + (rotated[0],)
-
-
-def _find_cycles(nodes: list[str], adj: dict[str, list[str]]) -> list[list[str]]:
-    found: set[tuple[str, ...]] = set()
-    for scc in _tarjan_scc(nodes, adj):
-        members = set(scc)
-        for start in scc:
-            if len(found) >= MAX_CYCLES:
-                break
-            queue: deque[list[str]] = deque([[start]])
-            visited = {start}
-            while queue:
-                path = queue.popleft()
-                tail = path[-1]
-                for nxt in adj.get(tail, ()):
-                    if nxt not in members:
-                        continue
-                    if nxt == start:
-                        found.add(_normalize_cycle(path + [start]))
-                        queue.clear()
-                        break
-                    if nxt not in visited:
-                        visited.add(nxt)
-                        queue.append(path + [nxt])
-    return [list(c) for c in sorted(found)][:MAX_CYCLES]
-
-
-def _summarize_graph(unit_edges: set[tuple[str, str]], languages: list[str],
-                     files_analyzed: int, skipped: int, budget_capped: int) -> dict[str, Any]:
-    """先在全量模块边上计算环路、入度与出度指标，再对输出节点和边列表做确定性截断。"""
+def _summarize_graph(unit_edges: set[Edge], languages: list[str], files_analyzed: int, skipped: int,
+                     budget_capped: int, *, groups: list[CycleGroup] | None = None,
+                     edge_budget_exceeded: bool = False) -> dict[str, Any]:
+    """仅限制展示条目，全部环内边供审计使用，输出前移除 cycle_groups。"""
     all_edges = sorted(unit_edges)
     all_nodes = sorted({n for edge in all_edges for n in edge})
-    adj: dict[str, list[str]] = defaultdict(list)
-    in_deg: Counter[str] = Counter()
-    out_deg: Counter[str] = Counter()
-    for u, v in all_edges:
-        adj[u].append(v)
-        out_deg[u] += 1
-        in_deg[v] += 1
-
-    cycles = _find_cycles(all_nodes, adj)
+    in_deg = Counter(v for _, v in all_edges)
+    out_deg = Counter(u for u, _ in all_edges)
+    if groups is None:
+        groups = cycle_groups(unit_edges, "module")
+    cycles = [
+        [_file_label(node) for node in g["cycle"]] if g["view"] == "file" else g["cycle"]
+        for g in groups[:MAX_CYCLES]
+    ]
     roots = [n for n in all_nodes if in_deg[n] == 0 and out_deg[n] > 0][:MAX_LIST]
     leaves = [n for n in all_nodes if out_deg[n] == 0 and in_deg[n] > 0][:MAX_LIST]
     fan_in_top = [[n, c] for n, c in sorted(in_deg.items(), key=lambda x: (-x[1], x[0]))[:8]]
 
-    truncated = budget_capped > 0 or len(all_nodes) > MAX_NODES or len(all_edges) > MAX_EDGES
+    display_truncated = len(all_nodes) > MAX_NODES or len(all_edges) > MAX_EDGES or len(groups) > MAX_CYCLES
+    incomplete = skipped > 0 or edge_budget_exceeded
     if len(all_nodes) > MAX_NODES:
         cycle_nodes = {n for c in cycles for n in c}
         ranked = sorted(all_nodes, key=lambda n: (n not in cycle_nodes, -(in_deg[n] + out_deg[n]), n))
@@ -747,7 +741,14 @@ def _summarize_graph(unit_edges: set[tuple[str, str]], languages: list[str],
         "languages": languages,
         "files_analyzed": files_analyzed,
         "files_skipped": skipped,
-        "truncated": truncated,
+        "files_failed": skipped - budget_capped,
+        "files_budget_skipped": budget_capped,
+        "edge_budget_exceeded": edge_budget_exceeded,
+        "incomplete": incomplete,
+        "truncated": display_truncated or incomplete,
+        "display_truncated": display_truncated,
+        "cycle_group_count": len(groups),
+        "cycle_groups": groups,
         "nodes": out_nodes,
         "edges": [list(edge) for edge in out_edges],
         "cycles": cycles,
@@ -773,32 +774,33 @@ def analyze(root: Path, inv: dict[str, Any], files: set[str] | None = None) -> d
         "Go": [f for f in prod_files if f.lower().endswith(".go")],
     }
     allocated, budget_capped = _allocate_budget(buckets, MAX_SOURCE_FILES)
-    skipped = budget_capped
-
+    deps = _Dependencies()
     languages: list[str] = []
-    unit_edges: set[tuple[str, str]] = set()
+    failed = 0
     if allocated["Python"]:
         languages.append("Python")
-        py_edges, py_skip = _python_edges(root, allocated["Python"], manifest_roots, boundaries)
-        skipped += py_skip
-        unit_edges.update(_collapse_file_edges(py_edges, [], manifest_roots))
+        failed += _python_edges(root, allocated["Python"], manifest_roots, boundaries, deps)
     if allocated["JS/TS"]:
         languages.append("JS/TS")
-        js_file_edges, js_pkg_edges, js_skip = _js_edges(root, allocated["JS/TS"], packages, ts_configs)
-        skipped += js_skip
-        unit_edges.update(_collapse_file_edges(js_file_edges, js_pkg_edges, manifest_roots))
+        failed += _js_edges(root, allocated["JS/TS"], packages, ts_configs, deps)
     if allocated["Go"]:
         languages.append("Go")
-        go_pkg_edges, go_skip = _go_edges(root, allocated["Go"], all_files)
-        skipped += go_skip
-        unit_edges.update(go_pkg_edges)
+        failed += _go_edges(root, allocated["Go"], all_files, deps)
 
-    files_analyzed = sum(len(v) for v in allocated.values())
+    files_analyzed = sum(len(v) for v in allocated.values()) - failed
+    unit_edges, groups = _views(deps, manifest_roots)
+    graph = _summarize_graph(unit_edges, languages, files_analyzed, failed + budget_capped, budget_capped,
+                             groups=groups, edge_budget_exceeded=deps.exceeded)
+    graph["resolution"] = {
+        "confirmed": len(deps.files) + len(deps.packages) + len(deps.modules) - len(deps.inferred),
+        "inferred": len(deps.inferred),
+        "unresolved_relative": deps.unresolved_relative,
+    }
     return {
         "contracts": contracts,
         "migrations": migrations,
         "workspaces": workspaces,
         "boundaries": sorted(boundaries)[:MAX_LIST],
         "layer_clues": layer_clues,
-        "graph": _summarize_graph(unit_edges, languages, files_analyzed, skipped, budget_capped),
+        "graph": graph,
     }

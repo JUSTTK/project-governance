@@ -56,6 +56,16 @@ class Incremental(unittest.TestCase):
         self.git("add", ".")
         self.git("commit", "-qm", "test: first")
 
+    def test_configurable_commit_types_and_breaking_titles(self):
+        opts = ("--json", "--check", "--message-file", self.put("msg", "feat(core)!: change contract"))
+        self.assertEqual(self.run_cli("commits", *opts, "--types", "feat,fix")["breaking_positions"], [1])
+        self.assertEqual(self.run_cli("commits", *opts, "--types", "fix", expected=1)["invalid_positions"], [1])
+        self.run_cli("commits", *opts, "--types", "feat,", expected=2)
+
+    def test_ambiguous_test_moves_do_not_suppress_review(self):
+        for invalid in ("def test_broken(", "def test_a(): pass\ndef test_a(): pass"):
+            self.assertFalse(any(history._test_moves(invalid, "")))
+
     def test_baseline_only_with_explicit_ratchet(self):
         self.put(".claude/settings.json", "PRIVATE_MARKER")
         initial = self.audit()
@@ -121,6 +131,11 @@ class Incremental(unittest.TestCase):
         spec = json.loads((ROOT / "references/audit.schema.json").read_text(encoding="utf-8"))
         self.assertLessEqual(set(spec["required"]), set(result))
         self.assertEqual(result["schema_version"], spec["properties"]["schema_version"]["const"])
+        self.assertEqual(set(result["baseline_contract"]), set(spec["properties"]["baseline_contract"]["required"]))
+        graph_schema = spec["properties"]["architecture"]["properties"]["graph"]
+        self.assertLessEqual(set(graph_schema["properties"]), set(result["architecture"]["graph"]))
+        levels = spec["properties"]["gates"]["items"]["properties"]["confidence"]["enum"]
+        self.assertTrue(all(item["confidence"] in levels for item in result["gates"]))
         for bad in ("null", '{"gates":{}, "gates":{}}', "PRIVATE_MARKER", '{"PRIVATE_MARKER":true}'):
             self.put(path, bad)
             self.audit("--evidence", path, expected=2)
@@ -197,6 +212,85 @@ class Incremental(unittest.TestCase):
         self.run_cli("commits", *args, "--message-file", self.put("msg", "fix: test\n\nPRIVATE_MARKER"))
         self.run_cli("commits", *args, "--message-file", self.put("msg", "PRIVATE_MARKER"), expected=1)
         self.run_cli("commits", *args, "--write", expected=2)
+
+    def test_history_and_message_use_same_first_line(self):
+        self.init()
+        for message, expected in (("fix:\nPRIVATE_MARKER", 1), ("fix(api)!: first\nPRIVATE_MARKER", 0)):
+            with self.subTest(expected=expected):
+                self.git("commit", "--allow-empty", "-qm", message)
+                opts = ("--check", "--json")
+                local = self.run_cli("commits", *opts, "--message-file", self.put("msg", message), expected=expected)
+                history_report = self.run_cli("commits", *opts, "--base", "HEAD~1", expected=expected)
+                self.assertEqual(local, history_report)
+
+    def test_multiline_dependency_boundaries(self):
+        sample = ('[project]\ndependencies = [\n "pydantic[email]",  # ]\n'
+                  ' "client @ https://example.invalid/a#sha256=PRIVATE_MARKER",\n "ruff==0.15"\n]\n')
+        self.put("pyproject.toml", sample)
+        self.init()
+        self.put("pyproject.toml", sample.replace("# ]", "# updated comment"))
+        self.audit("--strict", "--changed-only")
+        for old, new in (("0.15", "0.16"), ("PRIVATE_MARKER", "updated")):
+            with self.subTest(new=new):
+                self.put("pyproject.toml", sample.replace(old, new))
+                report = self.audit("--strict", "--changed-only", expected=1)
+                self.assertIn("change.dependencies", [i["id"] for i in report["issues"]])
+
+    def test_toml_non_dependency_text_and_incomplete_arrays(self):
+        deps = '[project]\ndependencies = ["demo; python_version >= \\"3.10\\""]\n'
+        doc = 'description = """\n[project.optional-dependencies]\ndev = ["not-a-dependency"]\n"""\n'
+        self.assertEqual(list(history.review_change("pyproject.toml", deps, deps + doc)), [])
+        for broken in ('dependencies = ["bad"', 'dependencies = ["bad]', 'dependencies = []]'):
+            warnings = list(history.review_change("pyproject.toml", deps, "[project]\n" + broken))
+            self.assertIn("change.dependencies", [i["id"] for i in warnings])
+
+    def test_conditional_skips_and_real_comments(self):
+        self.init()
+        original = "def test_ok():\n    assert True\n"
+        self.put("tests/test_example.py", "# @unittest.skip('temporary')\n" + original)
+        self.audit("--strict", "--changed-only")
+        for name in ("skipIf", "skipUnless"):
+            body = f"import unittest\n@unittest.{name}(True, 'PRIVATE_MARKER')\n" + original
+            self.put("tests/test_example.py", body)
+            report = self.audit("--strict", "--changed-only", expected=1)
+            self.assertEqual([i["id"] for i in report["issues"]], ["change.skip"])
+        comment = "# assert x\n" + original
+        self.assertEqual(list(history.review_change("test_a.py", comment, original)), [])
+        self.assertEqual([i["id"] for i in history.review_change("test_a.py", "", "# noqa: E123\n")],
+                         ["change.suppression"])
+
+    def test_relocated_tests_cannot_hide_weakened_assertions(self):
+        keep = "def test_keep():\n    assert value\n"
+        move = "def test_move():\n    assert data\n    assert data.ok\n"
+        self.put("tests/test_example.py", keep + move)
+        self.init()
+        self.put("tests/test_new.py", move)
+        self.put("tests/test_example.py", keep)
+        self.audit("--strict", "--changed-only")
+        self.put("tests/test_example.py", keep.replace("assert value", "pass"))
+        report = self.audit("--strict", "--changed-only", expected=1)
+        self.assertIn("change.assertions", [i["id"] for i in report["issues"]])
+        self.put("tests/test_example.py", keep)
+        self.put("tests/test_new.py", move.replace("assert data.ok", "assert True"))
+        report = self.audit("--strict", "--changed-only", expected=1)
+        self.assertIn("change.assertions", [i["id"] for i in report["issues"]])
+
+    def test_class_test_relocation_requires_a_new_copy_per_deletion(self):
+        method = "    def test_moved(self):\n        self.assertTrue(value)\n"
+        for source in ("a", "b"):
+            self.put(f"tests/test_{source}.py", "import unittest\nclass Original(unittest.TestCase):\n" + method)
+        self.init()
+        for source in ("a", "b"):
+            (self.root / f"tests/test_{source}.py").unlink()
+        target = "from unittest import TestCase\nclass NewGroup(TestCase):\n" + method
+        self.put("tests/test_new.py", target)
+        self.put("tests/test_other.py", "class Helper:\n" + method)
+        report = self.audit("--strict", "--changed-only", expected=1)
+        self.assertIn("change.assertions", [i["id"] for i in report["issues"]])
+        self.put("tests/test_other.py", "")
+        self.audit("--strict", "--changed-only", expected=1)
+        self.put("tests/test_other.py", target)
+        self.audit("--strict", "--changed-only")
 
     def test_different_install(self):
         self.put("SKILL.md", "PRIVATE_MARKER")

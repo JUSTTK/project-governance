@@ -1,4 +1,5 @@
 """仅显式请求时读取本地 Git 对象。不检出代码，也不运行目标仓库的过滤器。"""
+import ast
 import hashlib
 import io
 import json
@@ -12,12 +13,15 @@ from collections.abc import Iterator
 from pathlib import Path, PurePosixPath
 from typing import Any
 
-from context_audit import finding
+from findings import finding
 from inventory import AGENT_GUARDRAIL_PATHS, IGNORE, MAX_BYTES, is_ci_file, is_test_file, linked, paths
 from messages import text
 
-SUBJECT = re.compile(r"[a-zA-Z][\w-]*(?:\([^\r\n()]+\))?!?: \S.*")
-SKIP = re.compile(r"@(?:unittest\.)?skip\b|@Disabled\b|@Ignore\b|(?:it|describe|test)\.skip\b|pytest\.mark\.skip|t\.Skip\(")
+SUBJECT = re.compile(r"(?P<type>[a-zA-Z][\w-]*)(?:\([^\r\n()]+\))?(?P<breaking>!)?: \S.*")
+SKIP = re.compile(
+    r"@\s*(?:unittest\.)?skip(?:If|Unless)?\b|(?:self\.skipTest|pytest\.skip)\s*\(|pytest\.mark\.skip(?:if)?\b|"
+    r"@Disabled\b|@Ignore\b|(?:it|describe|test)\.skip\b|t\.Skip(?:f|Now)?\("
+)
 ASSERT = re.compile(r"\b(?:assert\w*|expect|require)\b")
 BYPASS = re.compile(
     r"\|\|\s*(?:true\b|exit\s+0\b|:)|--passWithNoTests\b|"
@@ -110,16 +114,29 @@ def revision(root: Path, ref: str) -> str:
     return oid.decode("ascii")
 
 
-def commits(root: Path, base: str | None = None, message: str | None = None) -> dict[str, Any]:
+def commits(root: Path, base: str | None = None, message: str | None = None,
+            types: str | None = None) -> dict[str, Any]:
+    allowed = None if types is None else {part.strip() for part in types.split(",")}
+    if allowed and not all(re.fullmatch(r"[a-zA-Z][\w-]*", name) for name in allowed):
+        raise ValueError("--types 需要逗号分隔的有效提交类型")
     if message is not None:
-        subjects = [message.splitlines()[0] if message else ""]
+        messages = [message]
     else:
         assert base is not None
         start = revision(root, base)
-        raw = git(root, "log", "--no-merges", "--no-notes", "--no-show-signature", "-z", "--format=%s", start + "..HEAD")
-        subjects = [s.decode("utf-8", "replace") for s in raw.split(b"\0")[:-1]]
-    invalid = [i for i, s in enumerate(subjects, 1) if not SUBJECT.fullmatch(s)]
-    return {"checked": len(subjects), "invalid_positions": invalid, "check_exit_code": int(bool(invalid or not subjects))}
+        # %s 会将首段多行合成一行，无法与提交前的首行检查保持一致。
+        raw = git(root, "log", "--no-merges", "--no-notes", "--no-show-signature", "-z", "--format=%B", start + "..HEAD")
+        messages = [s.decode("utf-8", "replace") for s in raw.split(b"\0")[:-1]]
+    subjects = [s.partition("\n")[0].removesuffix("\r") for s in messages]
+    invalid, breaking = [], []
+    for i, subject in enumerate(subjects, 1):
+        match = SUBJECT.fullmatch(subject)
+        if not match or (allowed and match["type"] not in allowed):
+            invalid.append(i)
+        elif match["breaking"]:
+            breaking.append(i)
+    return {"checked": len(subjects), "invalid_positions": invalid, "breaking_positions": breaking,
+            "check_exit_code": int(bool(invalid or not subjects))}
 
 
 def monitored(path: str) -> bool:
@@ -158,34 +175,69 @@ def _is_dep_manifest(name: str) -> bool:
     return name in DEP_MANIFEST_NAMES or bool(REQ_TXT.fullmatch(name))
 
 
-def _toml_dep_entries(body: str, sections: set[str],
-                      inline_keys: set[str] | frozenset[str] = frozenset()) -> set[str]:
-    entries: set[str] = set()
-    active: str | None = None
-    in_array = False
+def _toml_statements(body: str) -> Iterator[tuple[str, list[str]]]:
+    """跨 Python 版本按逻辑行提取字符串。仅在引号外识别数组边界和注释。"""
+    parts: list[str] = []
+    values: list[str] = []
+    depth = 0
+    quote = ""
+    start = 0
     for raw in body.splitlines():
-        line = raw.split("#", 1)[0].strip()
-        if not line:
-            continue
-        if line.startswith("[") and not in_array:
-            header = line.strip("[] ").lower()
-            active = header if any(header == s or header.startswith(s + ".") for s in sections) else None
-            continue
-        if in_array:
-            entries.update(re.findall(r"""["']([^"']+)["']""", line))
-            if "]" in line:
-                in_array = False
-            continue
-        if active is not None:
-            key = line.split("=", 1)[0].strip().lower()
-            if inline_keys:
-                if key in inline_keys:
-                    rhs = line.split("=", 1)[1] if "=" in line else ""
-                    entries.update(re.findall(r"""["']([^"']+)["']""", rhs))
-                    if "[" in rhs and "]" not in rhs:
-                        in_array = True
+        pos = 0
+        while pos < len(raw):
+            char = raw[pos]
+            if quote:
+                if quote[0] == '"' and char == "\\":
+                    pos += 2
+                elif raw.startswith(quote, pos):
+                    values.append(raw[start:pos])
+                    pos += len(quote)
+                    quote = ""
+                else:
+                    pos += 1
+            elif char == "#":
+                break
+            elif char in "\"'":
+                quote = char * 3 if raw.startswith(char * 3, pos) else char
+                pos += len(quote)
+                start = pos
             else:
+                if char == "[":
+                    depth += 1
+                elif char == "]":
+                    depth -= 1
+                if depth < 0:
+                    raise ValueError("TOML 数组未配对")
+                pos += 1
+        if line := raw[:pos].strip():
+            parts.append(line)
+        if quote:
+            if len(quote) == 1:
+                raise ValueError("TOML 字符串未闭合")
+            values.append(raw[start:])
+            start = 0
+        elif parts and not depth:
+            yield " ".join(parts), values
+            parts, values = [], []
+    if quote or depth:
+        raise ValueError("TOML 内容不完整")
+
+
+def _toml_dep_entries(body: str, sections: set[str]) -> set[str] | None:
+    entries: set[str] = set()
+    tables = sections - {"project"}
+    active = ""
+    try:
+        for line, values in _toml_statements(body):
+            if line.startswith("["):
+                active = line.strip("[] ").lower()
+            elif active == "project" and "project" in sections:
+                if line.partition("=")[0].strip(" \"'").lower() == "dependencies":
+                    entries.update(f"project:{v}" for v in values)
+            elif any(active == s or active.startswith(s + ".") for s in tables):
                 entries.add(f"{active}:{line}")
+    except ValueError:
+        return None
     return entries
 
 
@@ -197,10 +249,8 @@ def _manifest_deps(name: str, body: str) -> set[str] | None:
         return {line.split("#", 1)[0].strip() for line in body.splitlines()
                 if line.split("#", 1)[0].strip() and not line.strip().startswith(("-r", "--requirement"))}
     if name == "pyproject.toml":
-        proj = _toml_dep_entries(body, {"project"}, {"dependencies"})
-        opt = _toml_dep_entries(body, {"project.optional-dependencies", "dependency-groups",
-                                       "tool.poetry.dependencies", "tool.poetry.group"})
-        return proj | opt
+        return _toml_dep_entries(body, {"project", "project.optional-dependencies", "dependency-groups",
+                                        "tool.poetry.dependencies", "tool.poetry.group"})
     if name == "go.mod":
         entries: set[str] = set()
         in_block = False
@@ -252,9 +302,13 @@ def review_change(rel: str, old: str, new: str, lang: str = "zh") -> Iterator[di
     if path.suffix.lower() == ".py":
         old, new = python_code(old), python_code(new)
     if is_test_file(rel) and path.suffix.lower() in SOURCE:
-        if increased(SKIP, old, new):
+        # 字符串已由 tokenize 替换。检查跳过和断言时排除注释，豁免检查仍需原注释。
+        previous, current = old, new
+        if path.suffix.lower() == ".py":
+            previous, current = (re.sub(r"#[^\r\n]*", "", s) for s in (old, new))
+        if increased(SKIP, previous, current):
             yield finding("change.skip", rel, text(lang, "change.skip"))
-        if old and (not new or len(ASSERT.findall(old)) > len(ASSERT.findall(new))):
+        if old and (not new or len(ASSERT.findall(previous)) > len(ASSERT.findall(current))):
             yield finding("change.assertions", rel, text(lang, "change.assertions"))
     if path.suffix.lower() in SOURCE and increased(SUPPRESS, old, new):
         yield finding("change.suppression", rel, text(lang, "change.suppression"))
@@ -278,6 +332,48 @@ def _needs_text_review(rel: str) -> bool:
     path = PurePosixPath(rel)
     return (is_test_file(rel) or path.suffix.lower() in SOURCE
             or is_ci_file(rel) or _is_dep_manifest(path.name))
+
+
+def _assertions(node: ast.AST) -> int:
+    return sum(isinstance(n, ast.Assert) or
+               (isinstance(n, ast.Name) and bool(ASSERT.fullmatch(n.id))) or
+               (isinstance(n, ast.Attribute) and bool(ASSERT.fullmatch(n.attr))) for n in ast.walk(node))
+
+
+def _python_tests(body: str) -> tuple[dict[tuple[str, str], tuple[bytes, int]], int]:
+    """保留用例的 AST 摘要、断言数以及用例外的断言总数，不留存或执行源码。"""
+    tree = ast.parse(body)
+    tests: dict[tuple[str, str], tuple[bytes, int]] = {}
+    outside = _assertions(tree)
+    for node in tree.body:
+        if isinstance(node, ast.ClassDef) and not node.name.startswith("Test") and not any(
+            (isinstance(base, ast.Name) and base.id.endswith("TestCase")) or
+            (isinstance(base, ast.Attribute) and base.attr.endswith("TestCase")) for base in node.bases
+        ):
+            continue
+        group = node.name if isinstance(node, ast.ClassDef) else ""
+        for fn in node.body if isinstance(node, ast.ClassDef) else [node]:
+            if isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)) and fn.name.startswith("test"):
+                key = (group, fn.name)
+                if key in tests:
+                    raise ValueError("同一作用域存在重名用例")
+                count = _assertions(fn)
+                tests[key] = hashlib.sha256(ast.dump(fn).encode()).digest(), count
+                outside -= count
+    return tests, outside
+
+
+def _test_moves(old: str, new: str) -> tuple[Counter[bytes], Counter[bytes]]:
+    """只认跨文件完整迁移。保留的测试或辅助代码削弱时继续复核原文件。"""
+    try:
+        before, old_other = _python_tests(old)
+        after, new_other = _python_tests(new)
+    except (SyntaxError, ValueError, RecursionError, OverflowError):
+        return Counter(), Counter()
+    added = Counter(after[k][0] for k in after.keys() - before.keys())
+    if old_other > new_other or any(before[k][1] > after[k][1] for k in before.keys() & after.keys()):
+        return Counter(), added
+    return Counter(before[k][0] for k in before.keys() - after.keys()), added
 
 
 def changes(
@@ -332,13 +428,31 @@ def changes(
         pending_review.append((rel, blob, current))
 
     blobs = read_blobs(root, [blob for _, blob, _ in pending_review if blob])
+    reviews: list[dict[str, Any]] = []
+    removed: dict[str, Counter[bytes]] = {}
+    additions: Counter[bytes] = Counter()
     for rel, blob, current in pending_review:
         original = blobs.get(blob, b"") if blob else b""
-        if b"\0" in original or b"\0" in current:
+        if (blob and blob not in blobs) or b"\0" in original or b"\0" in current:
             skipped += 1
             continue
-        issues.extend(review_change(rel, original.decode("utf-8-sig", "replace"),
-                                    current.decode("utf-8-sig", "replace"), lang=lang))
+        old, new = original.decode("utf-8-sig", "replace"), current.decode("utf-8-sig", "replace")
+        reviews.extend(review_change(rel, old, new, lang=lang))
+        if rel.lower().endswith(".py") and is_test_file(rel):
+            lost, gained = _test_moves(old, new)
+            additions.update(gained)
+            if lost:
+                removed[rel] = lost
+    # 同一副本不能抵消多处删除，源和目标的排序不影响结论。
+    needed: Counter[bytes] = Counter()
+    for lost in removed.values():
+        needed.update(lost)
+    unmatched = needed - additions
+    for item in reviews:
+        candidate = removed.get(item["source"])
+        if item["id"] == "change.assertions" and candidate and not candidate.keys() & unmatched.keys():
+            continue
+        issues.append(item)
     if skipped:
         issues.append(finding("change.incomplete", ".", text(lang, "change.incomplete", skipped=skipped)))
     return {"base_commit": oid, "files": changed, "skipped": skipped}

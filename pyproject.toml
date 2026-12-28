@@ -1,6 +1,6 @@
 [project]
 name = "project-governance"
-version = "1.0.0"
+version = "2.0.0"
 description = "Repository standards extraction, quality governance audit, conflict checks, and multi-agent rule adaptation."
 readme = "README.md"
 license = { file = "LICENSE" }
@@ -27,3 +27,4 @@ no_implicit_optional = true
 [tool.coverage.run]
 source = ["scripts"]
 parallel = true
+branch = true

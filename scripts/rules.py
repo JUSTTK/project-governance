@@ -5,7 +5,6 @@ from collections import Counter, defaultdict
 from collections.abc import Iterable, Iterator
 from dataclasses import asdict, dataclass
 from datetime import date
-from itertools import combinations
 from pathlib import Path as FsPath
 from pathlib import PurePosixPath as Path
 from typing import Any
@@ -271,18 +270,19 @@ def parse(rel: str, body: str, draft: bool, unknown: list[int]) -> Iterator[Rule
             if cmd and not Path(cmd[1]).is_absolute() and ".." not in Path(cmd[1]).parts:
                 yield Rule("package-manager", cmd[2], source, n, str(Path(scope) / cmd[1]), draft=draft, evidence=True)
                 continue
-        seen: set[tuple[str, str]] = set()
-        head = line.lower()[:2000]
-        soft = bool(SOFT.search(head))
-        for part in re.split(
-            r"[。；;！]|(?<=\w)\.(?=\s)|[，,](?=\s*(?:禁止|不得|必须|使用|采用|不要|不使用|must|use|do not|never))",
-            line,
-        ):
-            for key, value, weak in recognize(part):
-                if (key, value) not in seen:
+        seen: dict[tuple[str, str], Rule] = {}
+        # Sentence boundaries end modality. A comma can still join a condition and its consequence.
+        for sentence in re.split(r"[。；;！]|(?<=\w)\.(?=\s)", line):
+            head = sentence.lower()[:2000]
+            soft = bool(SOFT.search(head))
+            for part in re.split(r"[，,](?=\s*(?:禁止|不得|必须|使用|采用|不要|不使用|must|use|do not|never))", sentence):
+                for key, value, weak in recognize(part):
                     contextual = bool(SOFT.search(SIGN_OPTIONAL.sub(" ", head))) if key == "commit-signing" else soft
-                    yield Rule(key, value, source, n, scope, weak or contextual, draft)
-                    seen.add((key, value))
+                    rule = Rule(key, value, source, n, scope, weak or contextual, draft)
+                    previous = seen.get((key, value))
+                    if not previous or previous.weak:
+                        seen[key, value] = rule
+        yield from seen.values()
         if draft and not seen:
             unknown.append(n)
 
@@ -308,6 +308,38 @@ def compare(a: Rule, b: Rule, lang: str = "zh") -> tuple[str, str] | None:
     if a.key == "file-lines":
         return "review", msg(lang, "policy.reason.lines")
     return "conflict", msg(lang, "policy.reason.conflict")
+
+
+def relevant_pairs(group: list[Rule]) -> Iterator[tuple[Rule, Rule]]:
+    """Compare only overlapping scopes. Retain original rules for provenance."""
+    by_scope: dict[str, list[Rule]] = defaultdict(list)
+    for rule in group:
+        by_scope[rule.scope].append(rule)
+    # Collapse equivalent strong declarations per file, preserving override and candidate semantics.
+    for scope, entries in by_scope.items():
+        unique: dict[tuple[str, str, str | None, str | None], Rule] = {}
+        repeated = set()
+        selected = []
+        for rule in entries:
+            if not (rule.evidence or rule.weak):
+                identity = rule.source, rule.value, rule.expires, rule.owner
+                if identity in unique:
+                    if identity not in repeated:
+                        yield unique[identity], rule
+                        repeated.add(identity)
+                    continue
+                unique[identity] = rule
+            selected.append(rule)
+        by_scope[scope] = selected
+    for scope, entries in by_scope.items():
+        parents = [parent for p in Path(scope).parents for parent in by_scope.get(str(p), [])]
+        if len(entries) + len(parents) > 1000:
+            raise ValueError("相交作用域规则过多，请按模块检查")
+        for i, entry in enumerate(entries):
+            for other in entries[:i]:
+                yield other, entry
+            for parent in parents:
+                yield parent, entry
 
 
 def inspect(
@@ -360,9 +392,7 @@ def inspect(
         groups[rule.key].append(rule)
     findings: list[dict[str, Any]] = []
     for key, group in sorted(groups.items()):
-        if len(group) > 1000:
-            raise ValueError(f"{key} 规则过多，请按模块检查")
-        for a, b in combinations(group, 2):
+        for a, b in relevant_pairs(group):
             result = compare(a, b, lang)
             if not result:
                 continue

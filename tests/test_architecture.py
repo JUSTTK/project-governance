@@ -4,8 +4,10 @@ import os
 import subprocess
 import sys
 import unittest
+from itertools import permutations
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from unittest.mock import patch
 
 if __package__:
     from .skill_modules import SCRIPTS, architecture, inventory
@@ -140,6 +142,166 @@ class ArchitectureTests(unittest.TestCase):
         inv = inventory.scan(self.root, files=files, notes=[])
         arch = architecture.analyze(self.root, inv, files=files)
         self.assertEqual(arch["graph"]["cycles"], [["pkg/a", "pkg/b", "pkg/c", "pkg/a"]])
+
+    def python_project(self):
+        self.put("pyproject.toml", "[project]\nname = 'demo'\n")
+        self.put("AGENTS.md", "Demo\n")
+        self.put(".github/workflows/check.yml", "name: ci\n")
+        self.put("tests/test_demo.py", "def test_demo():\n    assert True\n")
+
+    def test_new_edge_inside_existing_component_is_blocking(self):
+        self.python_project()
+        self.put("a.py", "import b, c\n")
+        self.put("b.py", "import a\n")
+        self.put("c.py", "import a\n")
+        prior = self.put("prior.json", self.run_cli("audit", "--json"))
+        args = ("--baseline", str(prior), "--new-only", "--strict", "--check", "--json")
+        self.run_cli("audit", *args)
+        self.put("b.py", "import a, c\n")
+        report = json.loads(self.run_cli("audit", *args, rc=1))
+        issue, = [i for i in report["issues"] if i["id"] == "arch.cycle"]
+        self.assertTrue(issue["blocking"])
+        self.assertEqual(issue["state"], "new")
+        self.assertEqual(issue["new_edges"], [["b.py", "c.py"]])
+
+    def test_new_component_beyond_cycle_samples_is_blocking(self):
+        self.python_project()
+        for i in range(20):
+            self.put(f"a{i}.py", f"import b{i}\n")
+            self.put(f"b{i}.py", f"import a{i}\n")
+        prior = self.put("prior.json", self.run_cli("audit", "--json"))
+        self.put("y.py", "import z\n")
+        self.put("z.py", "import y\n")
+        report = json.loads(self.run_cli("audit", "--baseline", str(prior), "--new-only", "--strict",
+                                         "--check", "--json", rc=1))
+        graph = report["architecture"]["graph"]
+        self.assertTrue(graph["truncated"])
+        self.assertFalse(graph["incomplete"])
+        self.assertNotIn("cycle_groups", graph)
+        self.assertEqual(len(graph["cycles"]), 20)
+        self.assertEqual(report["comparison"]["new"], 1)
+
+    def test_same_file_cycle_survives_unrelated_import(self):
+        self.python_project()
+        self.put("pkg/__init__.py")
+        self.put("pkg/a.py", "from pkg import b\n")
+        self.put("pkg/b.py", "from pkg import a\n")
+        def fingerprints():
+            report = json.loads(self.run_cli("audit", "--strict", "--check", "--json", rc=1))
+            return {i["fingerprint"] for i in report["issues"] if i["id"] == "arch.cycle"}
+        before = fingerprints()
+        self.assertTrue(before)
+        self.put("pkg/extra.py", "from util import helper\n")
+        self.put("util/helper.py")
+        self.assertEqual(fingerprints(), before)
+
+    def test_python_import_resolution_deduplicates_before_budget(self):
+        self.python_project()
+        self.put("pkg/entry.py", "import pkg.entry\nfrom util import *\nfrom .util import helper\n"
+                                  "from .missing import other\n")
+        self.put("pkg/util.py", "def helper(): pass\n")
+        with patch.object(architecture, "MAX_SOURCE_EDGES", 1):
+            graph = architecture.analyze(self.root, {}, {"pkg/entry.py", "pkg/util.py"})["graph"]
+        self.assertEqual(graph["edges"], [["pkg/entry", "pkg/util"]])
+        self.assertFalse(graph["edge_budget_exceeded"])
+        self.assertEqual(graph["resolution"], {"confirmed": 1, "inferred": 0, "unresolved_relative": 1})
+
+    def test_nested_package_directory_cycle_without_file_cycle(self):
+        self.python_project()
+        self.put("pkg/pyproject.toml", "[project]\nname = 'sub'\n")
+        self.put("pkg/domain/model.py", "from storage.db import DB\n")
+        self.put("pkg/domain/types.py")
+        self.put("pkg/storage/db.py")
+        self.put("pkg/storage/queries.py", "from domain.types import Query\n")
+        self.put("pkg/tests/test_demo.py", "def test_demo():\n    assert True\n")
+        report = json.loads(self.run_cli("audit", "--strict", "--check", "--json", rc=1))
+        issue, = [i for i in report["issues"] if i["id"] == "arch.cycle"]
+        self.assertEqual(issue["view"], "module")
+        self.assertEqual(issue["cycle"], ["pkg/domain", "pkg/storage", "pkg/domain"])
+
+    def test_js_strings_are_not_imports(self):
+        self.put("package.json", {"name": "demo"})
+        self.put("a.ts", "const doc = `example import './b' `;\n"
+                         "const code = \"example require('./b')\";\n"
+                         "const label = 'example import \"./b\"';\n"
+                         "const nested = `outer ${`inner import './b' ${import('./d')}`}`;\n"
+                         "const run = () => import('./c');\n")
+        self.put("b.ts", "import './a'\n")
+        self.put("c.ts", "export const foo = 1\n")
+        self.put("d.ts")
+        graph = json.loads(self.run_cli("scan"))["architecture"]["graph"]
+        self.assertEqual(graph["cycles"], [])
+        self.assertEqual(graph["edges"], [["a", "c"], ["a", "d"], ["b", "a"]])
+
+    def test_js_template_escaping_and_unresolved_imports(self):
+        self.put("a.ts", r"const doc = `escaped \${import('./fake')} \` import './fake'`;" + "\n"
+                         "const item = `result: ${({key: require('./real')}).key}` ;\n"
+                         "import './missing';\n"
+                         "const unfinished = \"PRIVATE_SECRET import './fake'")
+        self.put("fake.ts", "import './a';\n")
+        self.put("real.ts")
+        graph = json.loads(self.run_cli("scan"))["architecture"]["graph"]
+        self.assertEqual(graph["edges"], [["a", "real"], ["fake", "a"]])
+        self.assertEqual(graph["cycles"], [])
+        self.assertEqual(graph["resolution"]["unresolved_relative"], 1)
+
+    def test_js_static_template_import_paths(self):
+        self.put("a.ts", "const doc = `import './example'; require(\"./example\")`;\n"
+                         "const lazy = import(`./${name}`);\n"
+                         "const fixed = import(`./b`);\n"
+                         "const nested = `module ${require(`./$helper`)}`;\n")
+        self.put("b.ts", "import './a';\n")
+        self.put("$helper.ts")
+        self.put("example.ts")
+        graph = json.loads(self.run_cli("scan"))["architecture"]["graph"]
+        self.assertEqual(graph["cycles"], [["a", "b", "a"]])
+        self.assertEqual(graph["edges"], [["a", "$helper"], ["a", "b"], ["b", "a"]])
+        self.assertEqual(graph["resolution"]["unresolved_relative"], 0)
+
+    def test_go_without_module_reports_incomplete(self):
+        self.put("main.go", "package main\n")
+        self.put("internal/worker.go", "package internal\n")
+        report = json.loads(self.run_cli("audit", "--strict", "--check", "--json", rc=1))
+        graph = report["architecture"]["graph"]
+        self.assertEqual((graph["files_analyzed"], graph["files_skipped"]), (0, 2))
+        self.assertTrue(graph["incomplete"])
+        self.assertTrue(any(item["blocking"] and item["id"] == "arch.incomplete" for item in report["issues"]))
+
+    def test_skips_are_different_from_display_truncation(self):
+        self.python_project()
+        self.put("bad.py", "def broken(:\n")
+        self.put("ok.py", "pass\n")
+        report = json.loads(self.run_cli("audit", "--strict", "--check", "--json", rc=1))
+        graph = report["architecture"]["graph"]
+        self.assertEqual((graph["files_analyzed"], graph["files_skipped"], graph["files_failed"]), (1, 1, 1))
+        self.assertTrue(graph["incomplete"])
+        self.assertIn("arch.incomplete", [i["id"] for i in report["issues"] if i["blocking"]])
+        with patch.object(architecture, "MAX_SOURCE_FILES", 1):
+            graph = architecture.analyze(self.root, {}, {"ok.py", "z.py"})["graph"]
+        self.assertTrue(graph["incomplete"])
+        self.assertEqual((graph["files_budget_skipped"], graph["files_failed"]), (1, 0))
+        with patch.object(architecture, "MAX_SOURCE_EDGES", 1):
+            self.put("a.py", "import b, c\n")
+            self.put("b.py")
+            self.put("c.py")
+            graph = architecture.analyze(self.root, {}, {"a.py", "b.py", "c.py"})["graph"]
+        self.assertTrue(graph["incomplete"])
+        self.assertTrue(graph["edge_budget_exceeded"])
+        self.assertEqual(len(graph["edges"]), 1)
+
+    def test_deep_graph_and_full_component_edges(self):
+        edges = {(f"n{i:04d}", f"n{i+1:04d}") for i in range(1500)}
+        graph = architecture._summarize_graph(edges, ["Python"], 1501, 0, 0)
+        self.assertFalse(graph["incomplete"])
+        self.assertTrue(graph["truncated"])
+        self.assertEqual(graph["cycles"], [])
+        edges.add(("n1500", "n0000"))
+        graph = architecture._summarize_graph(edges, ["Python"], 1501, 0, 0)
+        self.assertEqual(len(graph["cycle_groups"][0]["edges"]), 1501)
+        for order in permutations([("a", "b"), ("b", "a"), ("b", "c"), ("c", "a")]):
+            graph = architecture._summarize_graph(set(order), ["Python"], 3, 0, 0)
+            self.assertEqual(graph["cycles"], [["a", "b", "a"]])
+            self.assertEqual([tuple(e) for e in graph["cycle_groups"][0]["edges"]], sorted(order))
 
     def test_tsconfig_path_aliases_and_escaped_template_literals(self):
         self.put("package.json", {"name": "app", "dependencies": {"vue": "^3"}})

@@ -7,6 +7,17 @@
     "schema_version": {"const": 2},
     "tool_version": {"type": "string", "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+$"},
     "static_only": {"const": true},
+    "baseline_contract": {
+      "type": "object",
+      "required": ["scope", "budget", "policy_version", "fingerprint_version", "analysis_complete"],
+      "properties": {
+        "scope": {"type": "string"},
+        "budget": {"type": "integer", "minimum": 1},
+        "policy_version": {"type": "integer", "minimum": 1},
+        "fingerprint_version": {"type": "integer", "minimum": 1},
+        "analysis_complete": {"type": "boolean"}
+      }
+    },
     "context": {"type": "object", "required": ["scope", "selected", "shadowed", "bytes", "budget", "project_only"]},
     "modules": {"type": "object", "additionalProperties": {"type": "object", "required": ["stacks", "tests", "test_count", "evidence"]}},
     "ci": {"$ref": "#/$defs/paths"},
@@ -22,6 +33,17 @@
         "layer_clues": {"$ref": "#/$defs/paths"},
         "graph": {
           "type": "object",
+          "properties": {
+            "files_analyzed": {"type": "integer", "minimum": 0},
+            "files_skipped": {"type": "integer", "minimum": 0},
+            "files_failed": {"type": "integer", "minimum": 0},
+            "files_budget_skipped": {"type": "integer", "minimum": 0},
+            "cycle_group_count": {"type": "integer", "minimum": 0},
+            "incomplete": {"type": "boolean"},
+            "edge_budget_exceeded": {"type": "boolean"},
+            "display_truncated": {"type": "boolean"},
+            "resolution": {"type": "object", "required": ["confirmed", "inferred", "unresolved_relative"]}
+          },
           "required": ["languages", "files_analyzed", "files_skipped", "truncated", "nodes", "edges", "cycles", "roots", "leaves", "fan_in_top"]
         }
       }
@@ -48,6 +70,8 @@
           "sources": {"$ref": "#/$defs/paths"},
           "ci_sources": {"$ref": "#/$defs/paths"},
           "external": {"type": "boolean"},
+          "confidence": {"enum": ["none", "declaration", "configured", "direct", "reported", "bound"]},
+          "evidence_scope": {"type": ["string", "null"]},
           "result": {"enum": [null, "passed", "failed"]},
           "enforced": {"type": ["boolean", "null"]}
         }
@@ -67,6 +91,10 @@
           "blocking": {"type": "boolean"},
           "fingerprint": {"type": "string", "pattern": "^[a-f0-9]{64}$"},
           "state": {"enum": ["new", "existing"]},
+          "view": {"enum": ["file", "module"]},
+          "edge_fingerprints": {"type": "array", "minItems": 1, "items": {"type": "string", "pattern": "^[a-f0-9]{64}$"}},
+          "new_edge_count": {"type": "integer", "minimum": 0},
+          "new_edges": {"type": "array", "maxItems": 20, "items": {"$ref": "#/$defs/paths"}},
           "exception": {"type": "object", "required": ["owner", "expires"]}
         }
       }

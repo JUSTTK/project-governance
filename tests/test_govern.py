@@ -10,9 +10,9 @@ from tempfile import TemporaryDirectory
 from unittest import mock
 
 if __package__:
-    from .skill_modules import SCRIPTS, govern
+    from .skill_modules import SCRIPTS, filesystem, govern
 else:
-    from skill_modules import SCRIPTS, govern
+    from skill_modules import SCRIPTS, filesystem, govern
 
 ENTRY = SCRIPTS / "govern.py"
 
@@ -307,6 +307,14 @@ class Cases(unittest.TestCase):
         self.cli("generate", "--write", rc=2)
         self.assertFalse((self.root / "CONSTRAINTS.md").exists())
 
+    def test_size_preflight_before_any_write(self):
+        path = self.file("CONSTRAINTS.md", ("x" * 99 + "\n") * 9999)
+        before = path.read_bytes()
+        for flag in ("--check", "--write"):
+            self.cli("generate", "--adopt", flag, rc=2)
+            self.assertFalse((self.root / "AGENTS.md").exists())
+            self.assertEqual(path.read_bytes(), before)
+
     def test_hardlink(self):
         f = self.file("manual", "existing")
         os.link(f, self.root / "AGENTS.md")
@@ -321,17 +329,53 @@ class Cases(unittest.TestCase):
             modes.append(mode)
             real_chmod(path_self, mode)
 
-        with mock.patch("govern.os.umask", side_effect=[0o022, 0o022]), mock.patch.object(Path, "chmod", capture_chmod):
+        with mock.patch("filesystem.os.umask", side_effect=[0o022, 0o022]), mock.patch.object(Path, "chmod", capture_chmod):
             govern.replace_file(self.root, "AGENTS.md", None, b"# New\n")
         self.assertEqual(modes, [0o644])
         self.assertEqual((self.root / "AGENTS.md").read_bytes(), b"# New\n")
 
+    def test_preflight_and_staging_failures_leave_no_partial_documents(self):
+        changes = [("AGENTS.md", None, b"one"), ("CONSTRAINTS.md", None, b"two")]
+        with mock.patch("filesystem.os.fsync", side_effect=[None, OSError(errno.ENOSPC, "full")]):
+            with self.assertRaises(OSError):
+                list(filesystem.publish(self.root, changes))
+        self.assertEqual(list(self.root.iterdir()), [])
+        old = self.file("CONSTRAINTS.md", "edited")
+        with self.assertRaises(ValueError):
+            list(filesystem.publish(self.root, [changes[0], ("CONSTRAINTS.md", b"original", b"new")]))
+        self.assertEqual(list(self.root.iterdir()), [old])
+        self.assertEqual(old.read_bytes(), b"edited")
+
+    def test_short_write_and_unsafe_target(self):
+        original = filesystem.tempfile.NamedTemporaryFile
+
+        def partial(*args, **kwargs):
+            stream = original(*args, **kwargs)
+            stream.write = lambda body: 0
+            return stream
+
+        with mock.patch.object(filesystem.tempfile, "NamedTemporaryFile", side_effect=partial):
+            with self.assertRaises(OSError):
+                govern.replace_file(self.root, "AGENTS.md", None, b"complete")
+        self.assertEqual(list(self.root.iterdir()), [])
+        with self.assertRaises(ValueError):
+            filesystem.safe(self.root, "../outside.md")
+        self.file("AGENTS.md", "manual")
+        with mock.patch.object(filesystem, "linked", return_value=True), self.assertRaises(ValueError):
+            filesystem.safe(self.root, "AGENTS.md")
+
     def test_exclusive_create_fallback(self):
         unnormalized = self.root / "."
-        with mock.patch("govern.os.link", side_effect=OSError(errno.EPERM, "not supported")):
-            govern.replace_file(unnormalized, "AGENTS.md", None, b"# Created\nline2\n")
+        with mock.patch("filesystem.os.link", side_effect=OSError(errno.EPERM, "not supported")):
+            if os.name == "nt":
+                govern.replace_file(unnormalized, "AGENTS.md", None, b"# Created\nline2\n")
+            else:
+                with self.assertRaises(OSError):
+                    govern.replace_file(unnormalized, "AGENTS.md", None, b"# Created\nline2\n")
+                self.assertEqual(list(self.root.iterdir()), [])
+                self.file("AGENTS.md", "# Created\nline2\n")
         self.assertEqual((self.root / "AGENTS.md").read_bytes(), b"# Created\nline2\n")
-        with mock.patch("govern.os.link", side_effect=OSError(errno.EPERM, "not supported")):
+        with mock.patch("filesystem.os.link", side_effect=OSError(errno.EPERM, "not supported")):
             with self.assertRaises(FileExistsError):
                 govern.replace_file(unnormalized, "AGENTS.md", None, b"# Overwrite\n")
 
